@@ -1,0 +1,25 @@
+cat > docker-compose.yml << 'EOF'
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16
+    container_name: agentdine_db
+    environment:
+      POSTGRES_DB: agentdine
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentdine_redis
+    ports:
+      - "6379:6379"
+
+volumes:
+  postgres_data:
+EOF
