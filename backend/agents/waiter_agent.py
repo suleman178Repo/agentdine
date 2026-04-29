@@ -77,10 +77,23 @@ def chat_with_waiter(message: str, conversation_history: list, menu_items: list)
     if "ORDER_CONFIRMED:" in reply:
         try:
             json_part = reply.split("ORDER_CONFIRMED:")[1].strip()
+            # Clean up any text after the JSON block
+            if "}" in json_part:
+                # Find the end of the JSON object
+                brace_count = 0
+                end_index = 0
+                for i, char in enumerate(json_part):
+                    if char == "{":
+                        brace_count += 1
+                    elif char == "}":
+                        brace_count -= 1
+                        if brace_count == 0:
+                            end_index = i + 1
+                            break
+                json_part = json_part[:end_index]
             order_confirmed = json.loads(json_part)
-        except:
-            pass
-
+        except Exception as e:
+            print(f"JSON parsing error: {e}")
     conversation_history.append({"role": "user", "content": message})
     conversation_history.append({"role": "assistant", "content": reply})
 
