@@ -1,6 +1,7 @@
 import logging
 import hmac
 import hashlib
+import json
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -12,8 +13,7 @@ from pydantic import BaseModel
 from backend.core.config import settings
 from backend.db.database import get_db
 from backend.db.models import MenuItem, Inventory, Order, OrderItem, Customer
-from backend.agents.waiter_agent import chat_with_waiter
-from backend.agents.kitchen_agent import validate_order
+from backend.agents.graph import agent_app
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -23,18 +23,8 @@ INACTIVE_DAYS_THRESHOLD = 60
 PROCESSED_EVENT_TTL_SECONDS = 3600
 WEBHOOK_SIGNATURE_HEADER = "x-hub-signature-256"
 REDIS_IDEMPOTENCY_KEY_PREFIX = "agentdine:webhook:event:"
+REDIS_SESSION_KEY_PREFIX = "agentdine:session:"
 
-
-def determine_customer_tag(total_orders: int, total_spent: float, last_order_at: datetime | None) -> str:
-    if total_orders >= VIP_ORDER_COUNT_THRESHOLD or total_spent >= VIP_TOTAL_SPENT_THRESHOLD:
-        return "vip"
-    if total_orders <= 1:
-        return "new"
-    if last_order_at and last_order_at < datetime.utcnow() - timedelta(days=INACTIVE_DAYS_THRESHOLD):
-        return "inactive"
-    return "active"
-
-sessions = {}
 processed_webhook_events = {}
 redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
@@ -99,13 +89,32 @@ def validate_webhook_signature(raw_body: bytes, signature_header: str | None) ->
     return hmac.compare_digest(expected_signature, incoming_signature)
 
 
+def get_conversation_history(phone: str) -> list:
+    """Load history from Redis."""
+    key = f"{REDIS_SESSION_KEY_PREFIX}{phone}"
+    try:
+        data = redis_client.get(key)
+        if data:
+            return json.loads(data)
+    except Exception as exc:
+        logger.warning("redis_history_load_failed phone=%s error=%s", phone, str(exc))
+    return []
+
+
+def save_conversation_history(phone: str, history: list) -> None:
+    """Save history to Redis with 30-minute expiry."""
+    key = f"{REDIS_SESSION_KEY_PREFIX}{phone}"
+    try:
+        redis_client.set(key, json.dumps(history), ex=1800)
+    except Exception as exc:
+        logger.warning("redis_history_save_failed phone=%s error=%s", phone, str(exc))
+
+
 def process_chat_message(data: ChatMessage, db: Session) -> dict:
-    if data.customer_phone not in sessions:
-        sessions[data.customer_phone] = []
+    # 1. Load history from Redis
+    history = get_conversation_history(data.customer_phone)
 
-    history = sessions[data.customer_phone]
-
-    # Get real menu from database
+    # 2. Get real menu from database for the agent
     menu_items = db.query(MenuItem).filter(
         MenuItem.is_available == True
     ).all()
@@ -123,135 +132,39 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
             "stock": stock
         })
 
+    # 3. Prepare initial state for LangGraph
+    initial_state = {
+        "customer_phone": data.customer_phone,
+        "message": data.message,
+        "history": history,
+        "menu": menu,
+        "db": db,
+        "reply": None,
+        "order_confirmed": None,
+        "kitchen_validation": None,
+        "order_saved": None
+    }
+
     try:
-        # Waiter Agent processes the message
-        result = chat_with_waiter(data.message, history, menu)
-        sessions[data.customer_phone] = result["conversation_history"]
+        # 4. Invoke LangGraph Orchestrator
+        final_state = agent_app.invoke(initial_state)
+        
+        # 5. Save updated history back to Redis
+        save_conversation_history(data.customer_phone, final_state["history"])
+
+        return {
+            "reply": final_state["reply"],
+            "order_confirmed": final_state["order_confirmed"],
+            "kitchen_validation": final_state["kitchen_validation"],
+            "order_saved": final_state["order_saved"]
+        }
     except Exception as exc:
         logger.exception(
-            "waiter_agent_failed phone=%s error=%s",
+            "agent_graph_failed phone=%s error=%s",
             data.customer_phone,
             str(exc),
         )
-        raise HTTPException(status_code=502, detail="Failed to process chat message") from exc
-
-    # If order is confirmed, Kitchen Agent validates it
-    kitchen_result = None
-    order_saved = None
-
-    if result["order_confirmed"]:
-        try:
-            kitchen_result = validate_order(
-                result["order_confirmed"]["items"], db
-            )
-        except Exception as exc:
-            logger.exception(
-                "kitchen_validation_failed phone=%s error=%s",
-                data.customer_phone,
-                str(exc),
-            )
-            raise HTTPException(status_code=500, detail="Failed to validate order") from exc
-
-        # If Kitchen Agent approves, save order to database
-        if kitchen_result["approved"]:
-            try:
-                now = datetime.utcnow()
-                customer = db.query(Customer).filter(Customer.phone == data.customer_phone).first()
-                if not customer:
-                    customer = Customer(
-                        phone=data.customer_phone,
-                        total_orders=0,
-                        total_spent=0,
-                        first_order_at=now,
-                        tag="new",
-                    )
-                    db.add(customer)
-                    db.flush()
-
-                current_total_orders = customer.total_orders or 0
-                current_total_spent = float(customer.total_spent or 0)
-                order_total = float(kitchen_result["total_amount"])
-
-                customer.total_orders = current_total_orders + 1
-                customer.total_spent = round(current_total_spent + order_total, 2)
-                if not customer.first_order_at:
-                    customer.first_order_at = now
-                customer.last_order_at = now
-                customer.tag = determine_customer_tag(
-                    total_orders=customer.total_orders,
-                    total_spent=float(customer.total_spent),
-                    last_order_at=customer.last_order_at,
-                )
-
-                new_order = Order(
-                    customer_phone=data.customer_phone,
-                    customer_id=customer.id,
-                    status="confirmed",
-                    total_amount=kitchen_result["total_amount"],
-                    order_source="whatsapp",
-                )
-                db.add(new_order)
-                db.flush()
-
-                for item in kitchen_result["validated_items"]:
-                    order_item = OrderItem(
-                        order_id=new_order.id,
-                        menu_item_id=item["menu_item_id"],
-                        quantity=item["quantity"],
-                        customization=item["customization"],
-                        price=item["price"]
-                    )
-                    db.add(order_item)
-
-                    # Deduct inventory
-                    inventory = db.query(Inventory).filter(
-                        Inventory.menu_item_id == item["menu_item_id"]
-                    ).first()
-                    if inventory:
-                        inventory.quantity_available -= item["quantity"]
-
-                db.commit()
-
-                order_saved = {
-                    "order_id": new_order.id,
-                    "customer_id": customer.id,
-                    "total_amount": kitchen_result["total_amount"],
-                    "status": "confirmed",
-                    "customer_tag": customer.tag,
-                }
-                logger.info(
-                    "order_confirmed phone=%s order_id=%s customer_id=%s total_amount=%s tag=%s",
-                    data.customer_phone,
-                    new_order.id,
-                    customer.id,
-                    kitchen_result["total_amount"],
-                    customer.tag,
-                )
-
-                # Clear session after successful order
-                sessions[data.customer_phone] = []
-            except Exception as exc:
-                db.rollback()
-                logger.exception(
-                    "order_persist_failed phone=%s error=%s",
-                    data.customer_phone,
-                    str(exc),
-                )
-                raise HTTPException(status_code=500, detail="Failed to save order") from exc
-        else:
-            logger.info(
-                "order_rejected phone=%s reason=%s",
-                data.customer_phone,
-                kitchen_result.get("message", "validation_failed"),
-            )
-
-    response_payload = {
-        "reply": result["reply"],
-        "order_confirmed": result["order_confirmed"],
-        "kitchen_validation": kitchen_result,
-        "order_saved": order_saved
-    }
-    return response_payload
+        raise HTTPException(status_code=500, detail="Internal agent error")
 
 
 def extract_meta_messages(payload: dict) -> list[dict]:
