@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     WHATSAPP_TOKEN: str
     WHATSAPP_PHONE_NUMBER_ID: str
     WHATSAPP_VERIFY_TOKEN: str
+    WHATSAPP_APP_SECRET: str | None = None
     APP_ENV: str = "development"
     APP_PORT: int = 8000
 

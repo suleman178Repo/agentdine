@@ -32,6 +32,7 @@ class OrderItemCreate(BaseModel):
 
 class OrderCreate(BaseModel):
     customer_phone: str
+    order_source: Optional[str] = "dashboard"
     items: List[OrderItemCreate]
 
 
@@ -51,8 +52,28 @@ class OrderResponse(BaseModel):
     customer_phone: str
     status: str
     total_amount: float
+    order_source: str
     created_at: datetime
     items: List[OrderItemResponse]
 
     class Config:
         from_attributes = True
+
+
+class CustomerSummaryResponse(BaseModel):
+    id: int
+    phone: str
+    name: Optional[str]
+    total_orders: int
+    total_spent: float
+    first_order_at: Optional[datetime]
+    last_order_at: Optional[datetime]
+    tag: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class CustomerDetailResponse(CustomerSummaryResponse):
+    recent_orders: List[dict]

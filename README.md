@@ -25,3 +25,7 @@ Dr. Saad Mustafa - Bahria University
 5. source .venv/bin/activate
 6. pip install -r requirements.txt
 7. uvicorn backend.main:app --reload
+
+## WhatsApp Go-Live Docs
+- Checklist: `docs/whatsapp-go-live-checklist.md`
+- Smoke test script: `docs/whatsapp-smoke-test.sh`

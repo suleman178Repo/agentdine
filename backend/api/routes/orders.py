@@ -50,7 +50,8 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
     new_order = Order(
         customer_phone=order_data.customer_phone,
         status="confirmed",
-        total_amount=total_amount
+        total_amount=total_amount,
+        order_source=order_data.order_source or "dashboard"
     )
     db.add(new_order)
     db.flush()
@@ -78,6 +79,7 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
         "customer_phone": new_order.customer_phone,
         "status": new_order.status,
         "total_amount": float(new_order.total_amount),
+        "order_source": new_order.order_source,
         "created_at": new_order.created_at,
         "items": [
             {
@@ -103,6 +105,7 @@ def get_orders(db: Session = Depends(get_db)):
             "customer_phone": order.customer_phone,
             "status": order.status,
             "total_amount": float(order.total_amount),
+            "order_source": order.order_source,
             "created_at": order.created_at,
             "items_count": len(order.order_items)
         })

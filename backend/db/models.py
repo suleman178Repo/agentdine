@@ -3,6 +3,23 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from backend.db.database import Base
 
+
+class Customer(Base):
+    __tablename__ = "customers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    phone = Column(String(20), unique=True, nullable=False)
+    name = Column(String(100), nullable=True)
+    total_orders = Column(Integer, default=0)
+    total_spent = Column(Numeric(10, 2), default=0)
+    first_order_at = Column(TIMESTAMP, nullable=True)
+    last_order_at = Column(TIMESTAMP, nullable=True)
+    tag = Column(String(20), default="new")
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    orders = relationship("Order", back_populates="customer")
+
+
 class MenuItem(Base):
     __tablename__ = "menu_items"
 
@@ -34,10 +51,13 @@ class Order(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     customer_phone = Column(String(20), nullable=False)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
     status = Column(String(20), default="pending")
     total_amount = Column(Numeric(10, 2), default=0)
+    order_source = Column(String(20), default="whatsapp")
     created_at = Column(TIMESTAMP, server_default=func.now())
 
+    customer = relationship("Customer", back_populates="orders")
     order_items = relationship("OrderItem", back_populates="order")
 
 
