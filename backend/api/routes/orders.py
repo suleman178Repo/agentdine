@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from backend.db.database import get_db
-from backend.db.models import Order, OrderItem, MenuItem, Inventory
+from backend.db.models import Order, OrderItem, MenuItem, Inventory, Customer
+from datetime import datetime
 from backend.db.schemas import OrderCreate, OrderResponse
 
 router = APIRouter()
@@ -46,9 +47,29 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
             "price": float(menu_item.price)
         })
 
-    # Step 2 - Create the order
+    # Step 2 - Ensure customer exists / update metrics
+    # Note: tagging thresholds are simple and adjustable:
+    # - first order => "new"
+    # - total_orders >= 10 => "vip"
+    # - last order > 90 days ago => "inactive"
+    # - otherwise => "active"
+    customer = db.query(Customer).filter(Customer.phone == order_data.customer_phone).first()
+    now = datetime.utcnow()
+    if not customer:
+        customer = Customer(
+            phone=order_data.customer_phone,
+            total_orders=0,
+            total_spent=0,
+            first_order_at=now,
+            last_order_at=now,
+        )
+        db.add(customer)
+        db.flush()
+
+    # Create the order (link to customer_id)
     new_order = Order(
         customer_phone=order_data.customer_phone,
+        customer_id=customer.id,
         status="confirmed",
         total_amount=total_amount,
         order_source=order_data.order_source or "dashboard"
@@ -71,8 +92,36 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
         # Deduct from inventory
         validated["inventory"].quantity_available -= validated["quantity"]
 
-    db.commit()
-    db.refresh(new_order)
+    # Step 4 - Update customer metrics after order items & inventory have been added
+    try:
+        customer.total_orders = (customer.total_orders or 0) + 1
+        # total_amount is a float here; keep DB Numeric in sync
+        customer.total_spent = (float(customer.total_spent) if customer.total_spent is not None else 0) + float(total_amount)
+        customer.last_order_at = now
+        if not customer.first_order_at:
+            customer.first_order_at = now
+
+        # Recompute tag
+        def _compute_tag(c):
+            if (c.total_orders or 0) == 1:
+                return "new"
+            if (c.total_orders or 0) >= 10:
+                return "vip"
+            try:
+                delta_days = (datetime.utcnow() - c.last_order_at).days if c.last_order_at else None
+                if delta_days is not None and delta_days > 90:
+                    return "inactive"
+            except Exception:
+                pass
+            return "active"
+
+        customer.tag = _compute_tag(customer)
+
+        db.commit()
+        db.refresh(new_order)
+    except Exception:
+        db.rollback()
+        raise
 
     return {
         "id": new_order.id,
