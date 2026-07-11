@@ -1,29 +1,33 @@
-cat > .gitignore << 'EOF'
 # Python
 __pycache__/
 *.py[cod]
 *.pyo
-.env
-venv/
-.venv/
 *.egg-info/
 dist/
 build/
 
-# PyCharm
-.idea/
+# Virtual environments
+venv/
+.venv/
 
-# Environment
+# Environment / secrets
 .env
 *.env
+
+# IDE / assistant tooling
+.idea/
+.junie/
 
 # Docker
 .docker/
 
-# OS
-.DS_Store
-Thumbs.db
+# Tests
+.pytest_cache/
+test_agentdine.db
 
 # Logs
 *.log
-EOF
+
+# OS
+.DS_Store
+Thumbs.db

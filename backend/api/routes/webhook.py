@@ -142,7 +142,8 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
         "reply": None,
         "order_confirmed": None,
         "kitchen_validation": None,
-        "order_saved": None
+        "order_saved": None,
+        "feedback_saved": None
     }
 
     try:
@@ -156,7 +157,8 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
             "reply": final_state["reply"],
             "order_confirmed": final_state["order_confirmed"],
             "kitchen_validation": final_state["kitchen_validation"],
-            "order_saved": final_state["order_saved"]
+            "order_saved": final_state["order_saved"],
+            "feedback_saved": final_state.get("feedback_saved")
         }
     except Exception as exc:
         logger.exception(

@@ -1,0 +1,347 @@
+# AgentDine — Owner Dashboard Specification
+
+**For:** Suleman Tariq (frontend / Next.js dashboard)
+**From:** Hassnain (backend / API)
+**Status:** Backend is built and running. Every endpoint below is live and returns the exact shape shown.
+
+This is your complete build reference. Every widget you need is backed by a real endpoint documented here with its exact response fields, the chart/component that consumes it, and its empty/loading/error states. If something you need isn't here, check **§9 (endpoints still to be added)** — ping me and I'll build it.
+
+---
+
+## 1. How to run the backend (so you can develop against real data)
+
+```bash
+# from the repo root
+docker-compose up -d                 # starts Postgres + Redis
+source .venv/bin/activate
+alembic upgrade head                 # create/upgrade tables
+python -m backend.seed               # menu + inventory
+python -m backend.seed_history       # 90 days of synthetic orders (for charts/forecasts)
+uvicorn backend.main:app --reload    # API on http://localhost:8000
+```
+
+Open **http://localhost:8000/docs** — interactive Swagger UI listing every endpoint. Use it to poke responses while building.
+
+> The synthetic history (`seed_history`) is what makes the charts, forecasts, and discounts show real-looking data. Run it once.
+
+---
+
+## 2. Conventions (read once)
+
+| Thing | Value |
+|---|---|
+| **Base URL** | `http://localhost:8000` (configurable; may be `:8010` on some machines) |
+| **Auth** | None yet (add a token later; don't design a login flow around it for now) |
+| **CORS** | Enabled for `http://localhost:3000` and `:127.0.0.1:3000`. Set `DASHBOARD_ORIGINS` env (CSV) to add more. |
+| **Content type** | `application/json` for all requests/responses |
+| **Timestamps** | ISO-8601 **UTC**, e.g. `2026-07-11T10:38:00.008696`. Format to local time in the UI. |
+| **Currency** | Pakistani Rupee. Values are plain numbers (e.g. `430.0`). Render as `Rs. 430`. |
+| **`days` params** | Most analytics take `?days=N` (1–365). Default 30. Wire this to a global date-range selector. |
+| **Errors** | Standard HTTP codes. Body: `{"detail": "message"}`. 422 = bad query param. |
+
+**Recommended libraries:** Recharts (charts), SWR or React Query (fetching + polling), TailwindCSS (given). All examples below are framework-agnostic JSON.
+
+---
+
+## 3. Suggested dashboard structure (information architecture)
+
+Seven areas. Build them as routes/tabs:
+
+1. **Overview** — KPIs + sales trend + today's prep brief + alerts
+2. **Sales & Forecasting** — revenue/orders over time, top items, peak hours, per-item forecast
+3. **Inventory** — stock table, low-stock alerts, prep recommendations
+4. **Feedback** — average rating, distribution, sentiment, recent reviews
+5. **Customers** — customer list with tags, customer detail
+6. **Promotions** — end-of-day discount plan + broadcast
+7. **Live Orders** — recent orders feed
+
+Each section below maps to endpoints.
+
+---
+
+## 4. Page-by-page spec
+
+### 4.1 Overview page
+
+**KPI cards** — `GET /analytics/summary?days=30`
+```json
+{
+  "window_days": 30,
+  "total_orders": 492,
+  "total_revenue": 428170.0,
+  "average_order_value": 870.26,
+  "items_sold": 1507
+}
+```
+Four stat tiles: Total Revenue (Rs), Total Orders, Avg Order Value (Rs), Items Sold.
+- **Loading:** skeleton tiles.
+- **Empty (new restaurant, 0 orders):** `total_orders: 0`, `average_order_value: 0`, revenue `0`. Show "No sales yet in this period" — don't divide-by-zero anywhere (backend already guards it).
+
+**Sales trend chart** — `GET /analytics/sales-timeseries?days=30`
+```json
+{ "days": 30, "series": [ { "date": "2026-07-10", "orders": 18, "revenue": 12240.0 }, ... ] }
+```
+- **Chart:** line or area chart. X = `date`, Y = `revenue` (primary) with an optional second line for `orders`.
+- The series is **gap-filled** — every date in range is present, days with no sales are `0`. So no missing-point handling needed.
+- **Loading:** shimmer over chart area. **Empty:** flat line at 0 with a friendly note.
+
+**Today's prep brief (top items)** — `GET /analytics/prep-brief?horizon=1` → see §4.3.
+Show a compact widget of the top 3–5 "prepare more" items.
+
+**Alerts strip** — `GET /analytics/low-stock` → see §4.3. Red badge with count of low/out-of-stock items.
+
+> **Perf note:** `prep-brief` is the one slow endpoint (~2s cold) because it runs Prophet per item. The backend caches it in Redis for 30 min, so only the first call each half-hour is slow. Show a spinner on first load; subsequent loads are instant.
+
+---
+
+### 4.2 Sales & Forecasting page
+
+**Top-selling items** — `GET /analytics/top-items?days=30&limit=10`
+```json
+{ "days": 30, "items": [
+  { "menu_item_id": 1, "name": "Zinger Burger", "category": "Burgers", "quantity_sold": 160, "revenue": 56000.0 }, ...
+] }
+```
+- **Chart:** horizontal bar chart ranked by `quantity_sold`. Tooltip shows `revenue`.
+- **Empty:** `items: []` → "No sales in this period."
+
+**Peak hours** — `GET /analytics/peak-hours?days=30`
+```json
+{ "days": 30, "hours": [ { "hour": 0, "orders": 0 }, ... { "hour": 13, "orders": 68 }, ... ] }
+```
+- Always exactly **24 entries** (hour 0–23), zero-filled. Chart: bar/heat strip by hour. Highlight the max (staffing insight).
+
+**Per-item demand forecast** — `GET /analytics/forecast/{menu_item_id}?horizon=7`
+```json
+{
+  "menu_item_id": 1, "name": "Zinger Burger", "status": "ok", "history_days": 91,
+  "forecast": [
+    { "date": "2026-07-12", "predicted_quantity": 6, "lower": 2, "upper": 9 }, ...
+  ]
+}
+```
+- **Chart:** line for `predicted_quantity` with a shaded band between `lower` and `upper` (confidence interval).
+- Add a dropdown of menu items (from `GET /menu`) to pick which item to forecast.
+- **IMPORTANT — handle `status`:** if `status == "insufficient_history"` (a brand-new item with < 14 days of data), `forecast` is `[]`. Show "Not enough history to forecast yet" instead of an empty chart. Only `status == "ok"` has data.
+- Cached 30 min in Redis (fast after first call).
+
+---
+
+### 4.3 Inventory page
+
+**Full stock table** — `GET /menu`
+```json
+{ "menu": [
+  { "id": 11, "name": "Pepsi", "name_urdu": "پیپسی", "price": 80.0, "category": "Drinks",
+    "is_available": true, "stock": 40, "low_stock": false }, ...
+], "total_items": 13 }
+```
+- Table columns: name (+ `name_urdu`), category, price, `stock`, availability.
+- Row highlight when `low_stock: true`. Badge "Out of stock" when `stock == 0`.
+
+**Low-stock alerts** — `GET /analytics/low-stock`
+```json
+{ "alerts": [
+  { "menu_item_id": 8, "name": "Chicken Biryani", "category": "Rice",
+    "quantity_available": 0, "low_stock_threshold": 8, "out_of_stock": true }
+] }
+```
+- List/table of items at or below threshold. Sort out-of-stock first (`out_of_stock: true`). **Empty `alerts: []`** → green "All items well stocked."
+
+**Prep recommendations** — `GET /analytics/prep-brief?horizon=1`
+```json
+{
+  "generated_at": "2026-07-11T10:25:00", "horizon_days": 1,
+  "items": [
+    { "menu_item_id": 8, "name": "Chicken Biryani", "category": "Rice",
+      "predicted_demand": 5, "current_stock": 0, "recommended_prep_quantity": 5,
+      "recommendation": "prepare_more", "forecast_status": "ok" }, ...
+  ]
+}
+```
+- Table sorted by `recommended_prep_quantity` desc (most urgent first).
+- **`recommendation` enum → UI:**
+  - `prepare_more` → orange/red "Prepare N more" (N = `recommended_prep_quantity`)
+  - `sufficient_stock` → green "Enough"
+  - `not_enough_data` → grey "No forecast yet" (`predicted_demand` will be `null`)
+- `predicted_demand` is `null` when `forecast_status != "ok"` — guard your rendering.
+
+---
+
+### 4.4 Feedback page
+
+`GET /analytics/feedback?days=30&limit=20`
+```json
+{
+  "summary": {
+    "window_days": 30, "total_responses": 2, "average_rating": 3.5,
+    "rating_distribution": { "1": 0, "2": 1, "3": 0, "4": 0, "5": 1 },
+    "sentiment_distribution": { "positive": 1, "neutral": 0, "negative": 1 }
+  },
+  "recent": [
+    { "id": 2, "order_id": 1276, "customer_phone": "+923005554433",
+      "rating": 2, "sentiment": "negative", "comment": "bakwas tha bura experience 2",
+      "created_at": "2026-07-11T10:25:49" }, ...
+  ]
+}
+```
+- **Big number:** `average_rating` as stars (may be `null` if no ratings yet → show "—").
+- **Bar chart:** `rating_distribution` (keys "1".."5" → counts).
+- **Donut:** `sentiment_distribution` (positive=green, neutral=grey, negative=red).
+- **Recent reviews list:** each `recent[]` item — show `rating` (stars), `sentiment` chip, `comment` (may be Urdu script — render RTL-friendly), relative time from `created_at`, and link `order_id` to the order.
+- `rating` and `sentiment` can be `null` on an entry (rare). Guard.
+
+---
+
+### 4.5 Customers page
+
+**List** — `GET /customers`
+```json
+{ "customers": [
+  { "id": 41, "phone": "+923006667778", "name": null, "total_orders": 1, "total_spent": 430.0,
+    "first_order_at": "...", "last_order_at": "...", "tag": "new", "created_at": "..." }
+], "total": 41 }
+```
+- Table: phone, `name` (nullable → show phone), `total_orders`, `total_spent` (Rs), `tag`, last order (relative time).
+- **`tag` enum → colored chip:** `new` (blue), `active` (green), `vip` (gold), `inactive` (grey). Filter/sort by tag.
+
+**Detail** — `GET /customers/{customer_id}`
+```json
+{ "id": 41, "phone": "...", "name": null, "total_orders": 1, "total_spent": 430.0,
+  "first_order_at": "...", "last_order_at": "...", "tag": "new", "created_at": "...",
+  "recent_orders": [ { "id": 1252, "status": "confirmed", "total_amount": 430.0,
+    "order_source": "whatsapp", "created_at": "..." } ] }
+```
+- Profile header + `recent_orders` list (last 10). 404 if id not found → show "Customer not found".
+
+---
+
+### 4.6 Promotions page
+
+**Discount plan** — `GET /promotions/eod-discounts`
+```json
+{
+  "generated_at": "...", "item_count": 8,
+  "discounts": [
+    { "menu_item_id": 5, "name": "Beef Shawarma", "category": "Shawarma",
+      "quantity_available": 15, "avg_daily_sales": 4.3, "days_of_cover": 3.5,
+      "original_price": 280.0, "discount_pct": 30, "discounted_price": 196.0 }, ...
+  ],
+  "broadcast_message": "🌙 *Aaj ki Special Deals!* ...\n• Beef Shawarma: Rs.280 → *Rs.196* (30% off)\n..."
+}
+```
+- Table of `discounts`: name, stock, `days_of_cover`, original → discounted price, `discount_pct` badge (color by tier: 30%=red, 20%=orange, 10%=yellow).
+- **Broadcast preview panel:** render `broadcast_message` (it's WhatsApp markdown — `*bold*`, newlines). Add a "Copy" button.
+- **Empty `discounts: []` / `item_count: 0`** → "No clearance needed today — stock is well matched to demand." `broadcast_message` will be `null`.
+
+**Send broadcast** — `POST /promotions/eod-broadcast`
+```json
+// request body (all optional)
+{ "dry_run": true, "days_active": 30, "limit": 100 }
+```
+- **Always call with `dry_run: true` first** and show the preview:
+  ```json
+  { "status": "dry_run", "would_send": 41,
+    "recipients": ["+92300...", ...], "message": "🌙 ..." }
+  ```
+  Show "This will message N customers" + recipient count + the message.
+- Only on explicit confirm, POST with `dry_run: false`:
+  ```json
+  { "status": "sent", "sent": 39, "failed": 2, "recipient_count": 41 }
+  ```
+  Show a success toast with `sent`/`failed`.
+- If no discounts: `{ "status": "no_discounts", "sent": 0, "recipients": [] }`.
+- **UX:** put a confirmation modal before the real send — this messages real customers.
+
+---
+
+### 4.7 Live Orders page
+
+`GET /orders`
+```json
+{ "orders": [
+  { "id": 1252, "customer_phone": "+923006667778", "status": "confirmed",
+    "total_amount": 430.0, "order_source": "whatsapp", "created_at": "...", "items_count": 2 }
+], "total": 1252 }
+```
+- Reverse-chronological feed (newest first). Columns: id, phone, status, total (Rs), `order_source` (chip: `whatsapp` / `dashboard`), items count, time.
+- **Refresh:** poll every ~15–30s (SWR `refreshInterval`) so new WhatsApp orders appear. There's no websocket; polling is fine.
+- **Upselling / pairings (optional widget):** `GET /analytics/pairings/{menu_item_id}?limit=3` returns "frequently bought together" for a menu item — nice for a product-detail popover.
+  ```json
+  { "menu_item_id": 1, "pairings": [ { "menu_item_id": 11, "name": "7Up", "category": "Drinks", "times_bought_together": 39 } ] }
+  ```
+
+---
+
+## 5. Full endpoint quick-reference
+
+| Method | Path | Query | Returns |
+|---|---|---|---|
+| GET | `/health` | — | `{status}` |
+| GET | `/menu` | — | `{menu[], total_items}` |
+| GET | `/orders` | — | `{orders[], total}` |
+| POST | `/orders` | body | created order (dashboard-created orders) |
+| GET | `/customers` | — | `{customers[], total}` |
+| GET | `/customers/{id}` | — | customer + `recent_orders[]` |
+| GET | `/analytics/summary` | `days` | KPIs |
+| GET | `/analytics/sales-timeseries` | `days` | `{days, series[]}` |
+| GET | `/analytics/top-items` | `days,limit` | `{days, items[]}` |
+| GET | `/analytics/peak-hours` | `days` | `{days, hours[24]}` |
+| GET | `/analytics/low-stock` | — | `{alerts[]}` |
+| GET | `/analytics/prep-brief` | `horizon` | `{generated_at, items[]}` |
+| GET | `/analytics/forecast/{id}` | `horizon` | forecast (+`status`) |
+| GET | `/analytics/pairings/{id}` | `limit` | `{pairings[]}` |
+| GET | `/analytics/feedback` | `days,limit` | `{summary, recent[]}` |
+| GET | `/promotions/eod-discounts` | — | discount plan + message |
+| POST | `/promotions/eod-broadcast` | body | dry-run preview or send result |
+
+---
+
+## 6. Data quirks & gotchas (please read)
+
+- **Nulls to guard:** `average_rating`, `predicted_demand`, `broadcast_message`, customer `name`, feedback `rating`/`sentiment` can all be `null`.
+- **Forecast/prep `status`:** always branch on `status`/`forecast_status`. `insufficient_history`/`not_enough_data` → show a message, not an empty chart.
+- **First `prep-brief` call is ~2s** (Prophet); cached 30 min after. Everything else is instant.
+- **Peak-hours & timeseries are pre-zero-filled** — no client-side gap filling needed.
+- **Currency** = Rupees, plain numbers. **Times** = UTC ISO — convert to local.
+- **Urdu text** (`name_urdu`, some `comment`s) — ensure your fonts/containers handle RTL/Nastaʿlīq gracefully.
+- **`order_source`** distinguishes `whatsapp` (from the AI) vs `dashboard` (manually entered).
+
+---
+
+## 7. Design / UX notes
+
+- **Tag colors:** new=blue, active=green, vip=gold, inactive=grey.
+- **Sentiment colors:** positive=green, neutral=grey, negative=red.
+- **Discount tiers:** 30%=red, 20%=orange, 10%=yellow.
+- **Global date range** selector driving the `days` param across analytics pages (7 / 30 / 90).
+- **Polling** (SWR `refreshInterval`): Orders 15–30s; analytics 60s+; forecasts/prep-brief on demand (they're cached server-side anyway).
+
+---
+
+## 8. A minimal fetch example (for reference)
+
+```ts
+const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export async function getSummary(days = 30) {
+  const res = await fetch(`${API}/analytics/summary?days=${days}`);
+  if (!res.ok) throw new Error(`summary ${res.status}`);
+  return res.json();
+}
+```
+
+---
+
+## 9. Endpoints still to be added (tell me when you need them)
+
+These aren't built yet because they're write/admin actions — I'll add them when you start those screens. Design the UI; I'll wire the backend:
+
+- **`PATCH /menu/{id}/stock`** — restock / adjust inventory quantity (Inventory page needs this).
+- **`PATCH /menu/{id}`** — toggle `is_available`, edit price/name (menu management).
+- **`GET /orders/{id}`** — single order **with its line items** (list endpoint only gives `items_count`).
+- **Chat log persistence** — conversations currently live in Redis with a 30-min TTL only; there's no "conversation history" endpoint yet. If you want a "live chat logs" screen (the proposal mentions it), I need to persist messages to Postgres first. Flag it and I'll build it.
+
+---
+
+*Questions on any field or shape? The live Swagger UI at `/docs` is the source of truth, and I'm one message away.*

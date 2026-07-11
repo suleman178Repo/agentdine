@@ -29,6 +29,9 @@ class MenuItem(Base):
     price = Column(Numeric(10, 2), nullable=False)
     category = Column(String(50), nullable=False)
     is_available = Column(Boolean, default=True)
+    # Perishable (freshly cooked) items are eligible for end-of-day clearance
+    # discounts; shelf-stable drinks are not.
+    is_perishable = Column(Boolean, default=False, nullable=False)
 
     inventory = relationship("Inventory", back_populates="menu_item", uselist=False)
     order_items = relationship("OrderItem", back_populates="menu_item")
@@ -73,3 +76,19 @@ class OrderItem(Base):
 
     order = relationship("Order", back_populates="order_items")
     menu_item = relationship("MenuItem", back_populates="order_items")
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
+    customer_phone = Column(String(20), nullable=False)
+    rating = Column(Integer, nullable=True)  # 1-5, derived from digits or sentiment
+    sentiment = Column(String(20), nullable=True)  # positive | neutral | negative
+    comment = Column(Text, nullable=True)  # raw customer message
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    order = relationship("Order")
+    customer = relationship("Customer")

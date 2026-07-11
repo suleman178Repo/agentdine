@@ -71,6 +71,7 @@ def test_create_order_creates_customer_and_deducts_inventory():
     # inventory deducted
     inv = db.query(Inventory).filter(Inventory.menu_item_id == item.id).first()
     assert inv.quantity_available == 3
+    db.close()
 
 
 def test_insufficient_stock_returns_400_and_no_customer_created():
@@ -94,3 +95,4 @@ def test_insufficient_stock_returns_400_and_no_customer_created():
     # verify no customer created
     customer = db.query(Customer).filter(Customer.phone == payload["customer_phone"]).first()
     assert customer is None
+    db.close()

@@ -1,19 +1,47 @@
 from typing import Annotated, TypedDict, List, Optional
 from langgraph.graph import StateGraph, END
 from sqlalchemy.orm import Session
+from sqlalchemy import desc
 from datetime import datetime, timedelta
 import logging
+import json
+import redis
+import hashlib
 
 from backend.agents.waiter_agent import chat_with_waiter
 from backend.agents.kitchen_agent import validate_order
+from backend.agents.feedback_agent import parse_feedback, save_feedback, build_thank_you, survey_invite
 from backend.db.models import MenuItem, Inventory, Order, OrderItem, Customer
+from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Constants for customer tagging
+# Constants
 VIP_ORDER_COUNT_THRESHOLD = 10
 VIP_TOTAL_SPENT_THRESHOLD = 20000
 INACTIVE_DAYS_THRESHOLD = 60
+APPEND_WINDOW_MINUTES = 6
+FEEDBACK_PENDING_TTL_SECONDS = 86400  # 24h window to leave a rating
+
+redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+
+def _feedback_pending_key(phone: str) -> str:
+    return f"agentdine:feedback:pending:{phone}"
+
+
+def _looks_like_order(message: str, menu: List[dict]) -> bool:
+    """
+    True if the message references a menu item - meaning it's a new order, not a
+    rating. Guards against a bare digit like "1 zinger burger" being mistaken for
+    a 1-star review while a feedback request is pending.
+    """
+    lower = message.lower()
+    for item in menu:
+        for token in item["name"].lower().split():
+            if len(token) >= 4 and token in lower:
+                return True
+    return False
 
 class AgentState(TypedDict):
     customer_phone: str
@@ -24,6 +52,7 @@ class AgentState(TypedDict):
     order_confirmed: Optional[dict]
     kitchen_validation: Optional[dict]
     order_saved: Optional[dict]
+    feedback_saved: Optional[dict]
     db: Session
 
 def determine_customer_tag(total_orders: int, total_spent: float, last_order_at: datetime | None) -> str:
@@ -35,25 +64,58 @@ def determine_customer_tag(total_orders: int, total_spent: float, last_order_at:
         return "inactive"
     return "active"
 
-def waiter_node(state: AgentState) -> AgentState:
-    """Waiter Agent handles conversation and identifies potential orders."""
+def feedback_node(state: AgentState) -> AgentState:
+    """Capture a post-order rating and thank the customer in their language."""
+    phone = state["customer_phone"]
+    message = state["message"]
+    db = state["db"]
+
+    pending_order_id = redis_client.get(_feedback_pending_key(phone))
+    order_id = int(pending_order_id) if pending_order_id and pending_order_id.isdigit() else None
+
+    parsed = parse_feedback(message)
     try:
-        result = chat_with_waiter(state["message"], state["history"], state["menu"])
-        return {
-            **state,
-            "reply": result["reply"],
-            "order_confirmed": result["order_confirmed"],
-            "history": result["conversation_history"]
-        }
+        fb = save_feedback(db, phone, order_id, parsed, comment=message)
     except Exception as exc:
-        logger.exception("waiter_node_failed phone=%s error=%s", state["customer_phone"], str(exc))
+        db.rollback()
+        logger.exception("feedback_node_failed phone=%s error=%s", phone, str(exc))
         raise
 
+    redis_client.delete(_feedback_pending_key(phone))
+    reply = build_thank_you(message, parsed)
+
+    history = state["history"] + [
+        {"role": "user", "content": message},
+        {"role": "assistant", "content": reply},
+    ]
+    return {
+        **state,
+        "reply": reply,
+        "history": history,
+        "feedback_saved": {"feedback_id": fb.id, "rating": parsed["rating"], "sentiment": parsed["sentiment"]},
+    }
+
+
+def waiter_node(state: AgentState) -> AgentState:
+    # If we are coming back from a kitchen rejection, we pass the "issue" as the user message 
+    # so the waiter can explain it.
+    if state.get("kitchen_validation") and not state["kitchen_validation"]["approved"]:
+        issue_desc = " ".join([i["message"] for i in state["kitchen_validation"]["issues"]])
+        instruction = f"INTERNAL SYSTEM NOTIFICATION: The kitchen rejected the order for these reasons: {issue_desc}. Explain this to the customer in their language and suggest the alternatives mentioned."
+        result = chat_with_waiter(instruction, state["history"], state["menu"])
+    else:
+        result = chat_with_waiter(state["message"], state["history"], state["menu"])
+    
+    return {
+        **state,
+        "reply": result["reply"],
+        "order_confirmed": result["order_confirmed"],
+        "history": result["conversation_history"]
+    }
+
 def kitchen_node(state: AgentState) -> AgentState:
-    """Kitchen Agent validates the order against inventory if waiter confirmed it."""
     if not state["order_confirmed"]:
         return state
-
     try:
         kitchen_result = validate_order(state["order_confirmed"]["items"], state["db"])
         return {**state, "kitchen_validation": kitchen_result}
@@ -62,126 +124,142 @@ def kitchen_node(state: AgentState) -> AgentState:
         raise
 
 def persistence_node(state: AgentState) -> AgentState:
-    """Saves the order and updates customer profile if approved by kitchen."""
     kitchen_result = state["kitchen_validation"]
+    phone = state["customer_phone"]
+    db = state["db"]
+    
     if not kitchen_result or not kitchen_result["approved"]:
         return state
 
-    db = state["db"]
-    phone = state["customer_phone"]
-    
+    # IDEMPOTENCY CHECK
+    order_hash = hashlib.md5(json.dumps(state["order_confirmed"], sort_keys=True).encode()).hexdigest()
+    lock_key = f"agentdine:lock:order:{phone}:{order_hash}"
+    if not redis_client.set(lock_key, "processing", ex=120, nx=True):
+        return state
+
     try:
         now = datetime.utcnow()
         customer = db.query(Customer).filter(Customer.phone == phone).first()
         if not customer:
-            customer = Customer(
-                phone=phone,
-                total_orders=0,
-                total_spent=0,
-                first_order_at=now,
-                tag="new",
-            )
+            customer = Customer(phone=phone, total_orders=0, total_spent=0, first_order_at=now, tag="new")
             db.add(customer)
             db.flush()
 
-        current_total_orders = customer.total_orders or 0
-        current_total_spent = float(customer.total_spent or 0)
-        order_total = float(kitchen_result["total_amount"])
+        recent_order = db.query(Order).filter(
+            Order.customer_id == customer.id,
+            Order.created_at >= now - timedelta(minutes=APPEND_WINDOW_MINUTES)
+        ).order_by(desc(Order.created_at)).first()
 
-        customer.total_orders = current_total_orders + 1
-        customer.total_spent = round(current_total_spent + order_total, 2)
-        if not customer.first_order_at:
-            customer.first_order_at = now
-        customer.last_order_at = now
-        customer.tag = determine_customer_tag(
-            total_orders=customer.total_orders,
-            total_spent=float(customer.total_spent),
-            last_order_at=customer.last_order_at,
-        )
-
-        new_order = Order(
-            customer_phone=phone,
-            customer_id=customer.id,
-            status="confirmed",
-            total_amount=kitchen_result["total_amount"],
-            order_source="whatsapp",
-        )
-        db.add(new_order)
-        db.flush()
+        order_to_update = None
+        if recent_order:
+            order_to_update = recent_order
+            order_to_update.total_amount = float(order_to_update.total_amount) + float(kitchen_result["total_amount"])
+        else:
+            order_to_update = Order(
+                customer_phone=phone,
+                customer_id=customer.id,
+                status="confirmed",
+                total_amount=kitchen_result["total_amount"],
+                order_source="whatsapp",
+            )
+            db.add(order_to_update)
+            db.flush()
+            customer.total_orders = (customer.total_orders or 0) + 1
 
         for item in kitchen_result["validated_items"]:
-            order_item = OrderItem(
-                order_id=new_order.id,
+            db.add(OrderItem(
+                order_id=order_to_update.id,
                 menu_item_id=item["menu_item_id"],
                 quantity=item["quantity"],
                 customization=item["customization"],
                 price=item["price"]
-            )
-            db.add(order_item)
+            ))
+            inv = db.query(Inventory).filter(Inventory.menu_item_id == item["menu_item_id"]).first()
+            if inv: inv.quantity_available -= item["quantity"]
 
-            inventory = db.query(Inventory).filter(
-                Inventory.menu_item_id == item["menu_item_id"]
-            ).first()
-            if inventory:
-                inventory.quantity_available -= item["quantity"]
+        customer.total_spent = round(float(customer.total_spent or 0) + float(kitchen_result["total_amount"]), 2)
+        customer.last_order_at = now
+        customer.tag = determine_customer_tag(customer.total_orders, float(customer.total_spent), customer.last_order_at)
 
         db.commit()
 
+        # Open a feedback window: the customer's next message can be a rating.
+        try:
+            redis_client.set(
+                _feedback_pending_key(phone), str(order_to_update.id), ex=FEEDBACK_PENDING_TTL_SECONDS
+            )
+        except Exception as exc:
+            logger.warning("feedback_pending_set_failed phone=%s error=%s", phone, str(exc))
+
+        reply_suffix = f" (Updated Order #{order_to_update.id})" if recent_order else f" (Order #{order_to_update.id})"
+        reply = state["reply"] + reply_suffix + survey_invite(state["message"])
         order_saved = {
-            "order_id": new_order.id,
-            "customer_id": customer.id,
-            "total_amount": kitchen_result["total_amount"],
-            "status": "confirmed",
-            "customer_tag": customer.tag,
+            "order_id": order_to_update.id,
+            "total_amount": float(kitchen_result["total_amount"]),
+            "appended": bool(recent_order),
         }
-        
-        # Clear history after successful order
-        return {**state, "order_saved": order_saved, "history": []}
+        return {**state, "order_saved": order_saved, "reply": reply}
     except Exception as exc:
         db.rollback()
+        redis_client.delete(lock_key)
         logger.exception("persistence_node_failed phone=%s error=%s", phone, str(exc))
         raise
 
 def should_continue_to_kitchen(state: AgentState):
-    """Conditional edge: Only go to kitchen if an order was confirmed."""
+    # If the kitchen already rejected once, the waiter has just explained that
+    # rejection to the customer; do not re-validate. This prevents an infinite
+    # waiter<->kitchen loop if the model keeps re-confirming an out-of-stock item.
+    if state.get("kitchen_validation") and not state["kitchen_validation"]["approved"]:
+        return END
     if state["order_confirmed"]:
         return "kitchen"
     return END
 
 def should_continue_to_persistence(state: AgentState):
-    """Conditional edge: Only go to persistence if kitchen approved the order."""
-    if state["kitchen_validation"] and state["kitchen_validation"]["approved"]:
-        return "persistence"
+    if state["kitchen_validation"]:
+        if state["kitchen_validation"]["approved"]:
+            return "persistence"
+        else:
+            # Loop back to waiter to explain the rejection
+            return "waiter"
     return END
 
-# Build the Graph
-workflow = StateGraph(AgentState)
+def route_intent(state: AgentState):
+    """
+    Entry router: decide whether this message is a post-order rating (Feedback
+    Agent) or a normal customer interaction (Waiter Agent). Feedback only wins
+    when a rating window is open AND the message isn't itself a new order.
+    """
+    phone = state["customer_phone"]
+    try:
+        pending = redis_client.get(_feedback_pending_key(phone))
+    except Exception:
+        pending = None
 
+    if not pending:
+        return "waiter"
+
+    # A message naming a menu item is a new order, not a rating.
+    if _looks_like_order(state["message"], state["menu"]):
+        redis_client.delete(_feedback_pending_key(phone))
+        return "waiter"
+
+    if parse_feedback(state["message"])["is_feedback"]:
+        return "feedback"
+
+    # Ambiguous (a question, etc.) - close the window and treat normally.
+    redis_client.delete(_feedback_pending_key(phone))
+    return "waiter"
+
+
+workflow = StateGraph(AgentState)
 workflow.add_node("waiter", waiter_node)
 workflow.add_node("kitchen", kitchen_node)
 workflow.add_node("persistence", persistence_node)
-
-workflow.set_entry_point("waiter")
-
-workflow.add_conditional_edges(
-    "waiter",
-    should_continue_to_kitchen,
-    {
-        "kitchen": "kitchen",
-        END: END
-    }
-)
-
-workflow.add_conditional_edges(
-    "kitchen",
-    should_continue_to_persistence,
-    {
-        "persistence": "persistence",
-        END: END
-    }
-)
-
+workflow.add_node("feedback", feedback_node)
+workflow.set_conditional_entry_point(route_intent, {"waiter": "waiter", "feedback": "feedback"})
+workflow.add_conditional_edges("waiter", should_continue_to_kitchen, {"kitchen": "kitchen", END: END})
+workflow.add_conditional_edges("kitchen", should_continue_to_persistence, {"persistence": "persistence", "waiter": "waiter"})
 workflow.add_edge("persistence", END)
-
-# Compile the graph
+workflow.add_edge("feedback", END)
 agent_app = workflow.compile()

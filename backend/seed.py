@@ -32,6 +32,11 @@ def seed_data():
             MenuItem(name="Lassi", name_urdu="لسی", price=120, category="Drinks", is_available=True),
         ]
 
+        # Freshly cooked items are perishable (eligible for end-of-day
+        # clearance discounts); shelf-stable drinks are not.
+        for item in menu_items:
+            item.is_perishable = item.category != "Drinks"
+
         db.add_all(menu_items)
         db.flush()
 
