@@ -165,11 +165,19 @@ def build_customer_context(customer_context: dict | None) -> str:
         name = customer_context.get("name") or "Unknown"
         address = customer_context.get("address") or "None on file"
         orders = customer_context.get("total_orders") or 0
+        reward = customer_context.get("loyalty_reward_pct")
+        reward_line = ""
+        if reward:
+            reward_line = (
+                f"\n- 🎉 LOYALTY REWARD: this customer has earned {reward}% OFF this order. "
+                f"Congratulate them warmly, apply the {reward}% discount, and quote the discounted total."
+            )
         return (
             "CUSTOMER PROFILE (internal — never read aloud verbatim):\n"
             f"- Returning customer: Yes ({orders} previous orders)\n"
             f"- Name: {name}\n"
             f"- Saved delivery address: {address}"
+            f"{reward_line}"
         )
     return (
         "CUSTOMER PROFILE (internal — never read aloud verbatim):\n"

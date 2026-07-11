@@ -17,6 +17,8 @@ class RestaurantProfileUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=150)
     timezone: str | None = Field(default=None, max_length=50)
     currency: str | None = Field(default=None, max_length=10)
+    loyalty_threshold: int | None = Field(default=None, ge=0)      # 0 disables loyalty
+    loyalty_discount_pct: int | None = Field(default=None, ge=0, le=100)
 
 
 class WhatsAppConnectRequest(BaseModel):
@@ -35,6 +37,8 @@ def _serialize(r: Restaurant) -> dict:
         "whatsapp_connected": bool(r.phone_number_id),
         "subscription_status": r.subscription_status,
         "subscription_plan": r.subscription_plan,
+        "loyalty_threshold": r.loyalty_threshold,
+        "loyalty_discount_pct": r.loyalty_discount_pct,
     }
 
 
@@ -55,6 +59,10 @@ def update_restaurant(
         restaurant.timezone = data.timezone
     if data.currency is not None:
         restaurant.currency = data.currency
+    if data.loyalty_threshold is not None:
+        restaurant.loyalty_threshold = data.loyalty_threshold
+    if data.loyalty_discount_pct is not None:
+        restaurant.loyalty_discount_pct = data.loyalty_discount_pct
     db.commit()
     db.refresh(restaurant)
     return _serialize(restaurant)

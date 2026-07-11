@@ -284,10 +284,24 @@ def update_order_status(
 
 
 def _handle_successful_delivery(db: Session, order: Order, customer: Customer, restaurant_id: int) -> None:
-    """On delivery: count the success, then request feedback over WhatsApp."""
+    """On delivery: count the success, grant a loyalty reward at milestones, ask feedback."""
     if customer:
         customer.successful_orders = (customer.successful_orders or 0) + 1
+        _maybe_grant_loyalty_reward(db, customer, restaurant_id)
     _request_feedback_on_delivery(db, order, customer, restaurant_id)
+
+
+def _maybe_grant_loyalty_reward(db: Session, customer: Customer, restaurant_id: int) -> None:
+    """Every `loyalty_threshold` successful deliveries earns a one-time discount."""
+    restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    threshold = (restaurant.loyalty_threshold if restaurant else 5) or 0
+    pct = (restaurant.loyalty_discount_pct if restaurant else 10) or 0
+    if threshold > 0 and pct > 0 and customer.successful_orders % threshold == 0:
+        customer.loyalty_reward_pct = pct
+        logger.info(
+            "loyalty_reward_granted restaurant_id=%s phone=%s successful=%s pct=%s",
+            restaurant_id, customer.phone, customer.successful_orders, pct,
+        )
 
 
 def _handle_failed_delivery(db: Session, customer: Customer, reason: str) -> None:

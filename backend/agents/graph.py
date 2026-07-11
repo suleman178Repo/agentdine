@@ -133,6 +133,7 @@ def build_customer_context(db: Session, restaurant_id: int, phone: str) -> dict:
         "name": customer.name,
         "address": customer.address,
         "total_orders": customer.total_orders or 0,
+        "loyalty_reward_pct": customer.loyalty_reward_pct,
     }
 
 
@@ -206,10 +207,20 @@ def persistence_node(state: AgentState) -> AgentState:
             Order.created_at >= now - timedelta(minutes=APPEND_WINDOW_MINUTES)
         ).order_by(desc(Order.created_at)).first()
 
+        # Apply a one-time loyalty reward (new orders only) - persistence is the
+        # source of truth for the charged amount even if the LLM's quote drifts.
+        base_amount = float(kitchen_result["total_amount"])
+        charge_amount = base_amount
+        loyalty_pct = None
+        if not recent_order and customer.loyalty_reward_pct:
+            loyalty_pct = int(customer.loyalty_reward_pct)
+            charge_amount = round(base_amount * (1 - loyalty_pct / 100.0), 2)
+            customer.loyalty_reward_pct = None  # consumed
+
         order_to_update = None
         if recent_order:
             order_to_update = recent_order
-            order_to_update.total_amount = float(order_to_update.total_amount) + float(kitchen_result["total_amount"])
+            order_to_update.total_amount = float(order_to_update.total_amount) + base_amount
             if delivery_address and not order_to_update.delivery_address:
                 order_to_update.delivery_address = delivery_address
         else:
@@ -218,7 +229,7 @@ def persistence_node(state: AgentState) -> AgentState:
                 customer_phone=phone,
                 customer_id=customer.id,
                 status="confirmed",
-                total_amount=kitchen_result["total_amount"],
+                total_amount=charge_amount,
                 order_source="whatsapp",
                 delivery_address=delivery_address,
             )
@@ -241,7 +252,7 @@ def persistence_node(state: AgentState) -> AgentState:
             ).first()
             if inv: inv.quantity_available -= item["quantity"]
 
-        customer.total_spent = round(float(customer.total_spent or 0) + float(kitchen_result["total_amount"]), 2)
+        customer.total_spent = round(float(customer.total_spent or 0) + charge_amount, 2)
         customer.last_order_at = now
         customer.tag = determine_customer_tag(customer.total_orders, float(customer.total_spent), customer.last_order_at)
 
@@ -253,7 +264,8 @@ def persistence_node(state: AgentState) -> AgentState:
         reply = state["reply"] + reply_suffix
         order_saved = {
             "order_id": order_to_update.id,
-            "total_amount": float(kitchen_result["total_amount"]),
+            "total_amount": charge_amount,
+            "loyalty_discount_pct": loyalty_pct,
             "appended": bool(recent_order),
         }
         return {**state, "order_saved": order_saved, "reply": reply}

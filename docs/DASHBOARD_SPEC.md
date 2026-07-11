@@ -396,10 +396,33 @@ Item shape (returned by create/update/stock):
 ```
 - Editing another restaurant's item → `404` (isolation).
 
-## 10. Still to be added (tell me when you need them)
+## 10. Order lifecycle, blacklist & loyalty (BUILT)
 
-- **`GET /orders/{id}`** — single order **with its line items** (the list endpoint only gives `items_count`).
-- **Chat log persistence** — conversations live in Redis with a 30-min TTL; no history endpoint yet. For a "live chat logs" screen I need to persist messages to Postgres first — flag it and I'll build it.
+### Order status board (Kanban)
+- **`GET /orders?status=confirmed`** — filter the list by status.
+- **`GET /orders/{id}`** — order detail **with line items** (name, qty, price), status, address, `failure_reason`, `delivered_at`.
+- **`PATCH /orders/{id}/status`** — move the order forward. Body: `{ "status": "...", "failure_reason": "..." }`.
+  - Statuses: `confirmed → preparing → out_for_delivery → delivered | failed`; any active state → `cancelled`.
+  - Invalid jump → `409`. Unknown status → `422`.
+  - `failed` **requires** `failure_reason` ∈ `wrong_address | customer_unreachable | customer_refused | restaurant_error | rider_error` (else `422`).
+  - **On `delivered`:** the system stamps `delivered_at`, counts the success, may grant a loyalty reward, and **sends the WhatsApp feedback request** (feedback now happens after delivery, not at ordering).
+- **UI:** a board with columns New / Preparing / Out for delivery / Delivered / Failed; each card advances via this endpoint. When marking Failed, show the reason dropdown.
+
+### Blacklisting (customer monitoring)
+Customer objects now include `successful_orders`, `failed_deliveries`, `is_blacklisted`, `loyalty_reward_pct`.
+- 3 **customer-fault** failed deliveries (`wrong_address`/`unreachable`/`refused`) auto-blacklist the customer **for that restaurant**. Restaurant/rider-fault failures don't count.
+- A blacklisted customer's WhatsApp orders are auto-refused.
+- **Owner override:** `POST /customers/{id}/blacklist` (block) and `DELETE /customers/{id}/blacklist` (unblock + reset strikes).
+- **UI:** show a red "Blacklisted" badge + strike count on the customer; a block/unblock toggle.
+
+### Loyalty rewards
+- Configurable per restaurant: `GET/PATCH /restaurant` with `loyalty_threshold` (default 5, `0` disables) and `loyalty_discount_pct` (default 10).
+- Every `loyalty_threshold` **successful deliveries**, the customer earns a one-time discount (`loyalty_reward_pct`) applied automatically on their **next** order; the waiter congratulates them.
+- **UI:** a loyalty settings panel; show a "🎉 reward available" chip on eligible customers.
+
+## 11. Still to be added
+
+- **Chat log persistence** — conversations live in Redis with a 30-min TTL; no history endpoint yet. For a "live chat logs" screen I'd persist messages to Postgres first — flag it and I'll build it.
 
 ---
 
