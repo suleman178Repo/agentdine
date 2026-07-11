@@ -1,14 +1,54 @@
-from sqlalchemy import Column, Integer, String, Boolean, Numeric, Text, TIMESTAMP, ForeignKey
+from sqlalchemy import (
+    Column, Integer, String, Boolean, Numeric, Text, TIMESTAMP, ForeignKey, UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from backend.db.database import Base
 
 
-class Customer(Base):
-    __tablename__ = "customers"
+class Restaurant(Base):
+    """A tenant. Every menu/order/customer row belongs to exactly one restaurant."""
+    __tablename__ = "restaurants"
 
     id = Column(Integer, primary_key=True, index=True)
-    phone = Column(String(20), unique=True, nullable=False)
+    name = Column(String(150), nullable=False)
+    slug = Column(String(80), unique=True, nullable=False)
+    # WhatsApp: the business phone number id that Meta sends in webhook metadata.
+    phone_number_id = Column(String(50), unique=True, nullable=True)
+    whatsapp_token = Column(Text, nullable=True)  # per-restaurant send token (falls back to platform)
+    timezone = Column(String(50), default="Asia/Karachi")
+    currency = Column(String(10), default="PKR")
+    is_active = Column(Boolean, default=True, nullable=False)
+    subscription_status = Column(String(20), default="trial")  # trial | active | suspended
+    subscription_plan = Column(String(30), nullable=True)
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    users = relationship("User", back_populates="restaurant")
+
+
+class User(Base):
+    """A dashboard account. One owner per restaurant now; supports staff later."""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(150), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False)
+    role = Column(String(20), default="owner")  # owner | staff
+    created_at = Column(TIMESTAMP, server_default=func.now())
+
+    restaurant = relationship("Restaurant", back_populates="users")
+
+
+class Customer(Base):
+    __tablename__ = "customers"
+    # A customer is unique per restaurant, not globally — the same phone can be a
+    # customer of multiple restaurants, each with its own relationship + address.
+    __table_args__ = (UniqueConstraint("restaurant_id", "phone", name="uq_customer_restaurant_phone"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    phone = Column(String(20), nullable=False)
     name = Column(String(100), nullable=True)
     address = Column(Text, nullable=True)  # last used delivery address, remembered across orders
     total_orders = Column(Integer, default=0)
@@ -25,6 +65,7 @@ class MenuItem(Base):
     __tablename__ = "menu_items"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
     name = Column(String(100), nullable=False)
     name_urdu = Column(String(100), nullable=True)
     price = Column(Numeric(10, 2), nullable=False)
@@ -42,6 +83,7 @@ class Inventory(Base):
     __tablename__ = "inventory"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
     menu_item_id = Column(Integer, ForeignKey("menu_items.id"), nullable=False)
     quantity_available = Column(Integer, nullable=False, default=0)
     low_stock_threshold = Column(Integer, default=5)
@@ -54,6 +96,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
     customer_phone = Column(String(20), nullable=False)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
     status = Column(String(20), default="pending")
@@ -70,6 +113,7 @@ class OrderItem(Base):
     __tablename__ = "order_items"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
     menu_item_id = Column(Integer, ForeignKey("menu_items.id"), nullable=False)
     quantity = Column(Integer, nullable=False)
@@ -84,6 +128,7 @@ class Feedback(Base):
     __tablename__ = "feedback"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=True)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
     customer_phone = Column(String(20), nullable=False)

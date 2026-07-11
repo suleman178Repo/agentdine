@@ -7,6 +7,7 @@ from backend.db.database import SessionLocal, Base, engine
 from backend.db.models import MenuItem, Inventory, Feedback
 from backend.agents.feedback_agent import parse_feedback
 from backend.agents.graph import redis_client, _feedback_pending_key
+from tests.factories import ensure_restaurant, RID
 
 client = TestClient(app)
 
@@ -16,6 +17,7 @@ def db():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     session = SessionLocal()
+    ensure_restaurant(session)
     yield session
     session.close()
 
@@ -47,14 +49,14 @@ def test_parse_feedback_ignores_non_feedback():
 # Integration: order -> survey invite -> rating captured
 # --------------------------------------------------------------------------- #
 def test_feedback_loop_after_order(db):
-    item = MenuItem(name="Zinger Burger", price=350, category="Burgers", is_available=True)
+    item = MenuItem(restaurant_id=RID, name="Zinger Burger", price=350, category="Burgers", is_available=True)
     db.add(item)
     db.flush()
-    db.add(Inventory(menu_item_id=item.id, quantity_available=10))
+    db.add(Inventory(restaurant_id=RID, menu_item_id=item.id, quantity_available=10))
     db.commit()
 
     phone = "+923004440001"
-    redis_client.delete(_feedback_pending_key(phone))
+    redis_client.delete(_feedback_pending_key(RID, phone))
 
     with patch("backend.agents.graph.chat_with_waiter") as mock_waiter:
         mock_waiter.return_value = {
@@ -69,7 +71,7 @@ def test_feedback_loop_after_order(db):
     assert data["order_saved"] is not None
     # Survey invite appended and feedback window opened.
     assert "1" in data["reply"] and "5" in data["reply"]
-    assert redis_client.get(_feedback_pending_key(phone)) is not None
+    assert redis_client.get(_feedback_pending_key(RID, phone)) is not None
 
     # Customer replies with a rating -> routed to Feedback Agent, not the Waiter.
     res2 = client.post("/chat", json={"customer_phone": phone, "message": "5 zabardast maza aya"})
@@ -80,20 +82,20 @@ def test_feedback_loop_after_order(db):
     assert data2["order_confirmed"] is None  # not treated as a new order
 
     # Window closed and row persisted.
-    assert redis_client.get(_feedback_pending_key(phone)) is None
+    assert redis_client.get(_feedback_pending_key(RID, phone)) is None
     assert db.query(Feedback).filter(Feedback.customer_phone == phone).count() == 1
 
 
 def test_new_order_while_feedback_pending_is_not_a_rating(db):
-    item = MenuItem(name="Zinger Burger", price=350, category="Burgers", is_available=True)
+    item = MenuItem(restaurant_id=RID, name="Zinger Burger", price=350, category="Burgers", is_available=True)
     db.add(item)
     db.flush()
-    db.add(Inventory(menu_item_id=item.id, quantity_available=10))
+    db.add(Inventory(restaurant_id=RID, menu_item_id=item.id, quantity_available=10))
     db.commit()
 
     phone = "+923004440002"
     # Simulate an open feedback window.
-    redis_client.set(_feedback_pending_key(phone), "999", ex=3600)
+    redis_client.set(_feedback_pending_key(RID, phone), "999", ex=3600)
 
     with patch("backend.agents.graph.chat_with_waiter") as mock_waiter:
         mock_waiter.return_value = {

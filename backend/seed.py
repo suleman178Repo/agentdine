@@ -1,11 +1,28 @@
 from backend.db.database import SessionLocal, engine
-from backend.db.models import MenuItem, Inventory, Base
+from backend.db.models import MenuItem, Inventory, Restaurant, Base
+
+DEFAULT_RESTAURANT_ID = 1
+
+
+def ensure_default_restaurant(db) -> int:
+    """Make sure the demo restaurant (tenant) exists and return its id."""
+    restaurant = db.query(Restaurant).filter(Restaurant.id == DEFAULT_RESTAURANT_ID).first()
+    if not restaurant:
+        restaurant = Restaurant(
+            id=DEFAULT_RESTAURANT_ID, name="Demo Restaurant", slug="demo",
+            is_active=True, subscription_status="active", subscription_plan="pro",
+        )
+        db.add(restaurant)
+        db.commit()
+    return DEFAULT_RESTAURANT_ID
 
 
 def seed_data():
     db = SessionLocal()
 
     try:
+        restaurant_id = ensure_default_restaurant(db)
+
         # Check if already seeded
         existing = db.query(MenuItem).first()
         if existing:
@@ -36,6 +53,7 @@ def seed_data():
         # clearance discounts); shelf-stable drinks are not.
         for item in menu_items:
             item.is_perishable = item.category != "Drinks"
+            item.restaurant_id = restaurant_id
 
         db.add_all(menu_items)
         db.flush()
@@ -56,6 +74,9 @@ def seed_data():
             Inventory(menu_item_id=menu_items[11].id, quantity_available=200, low_stock_threshold=30),
             Inventory(menu_item_id=menu_items[12].id, quantity_available=50, low_stock_threshold=10),
         ]
+
+        for inv in inventory_items:
+            inv.restaurant_id = restaurant_id
 
         db.add_all(inventory_items)
         db.commit()

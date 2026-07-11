@@ -129,9 +129,13 @@ def parse_feedback(message: str) -> dict:
     }
 
 
-def save_feedback(db: Session, phone: str, order_id: int | None, parsed: dict, comment: str) -> Feedback:
-    customer = db.query(Customer).filter(Customer.phone == phone).first()
+def save_feedback(db: Session, restaurant_id: int, phone: str, order_id: int | None,
+                  parsed: dict, comment: str) -> Feedback:
+    customer = db.query(Customer).filter(
+        Customer.restaurant_id == restaurant_id, Customer.phone == phone
+    ).first()
     fb = Feedback(
+        restaurant_id=restaurant_id,
         order_id=order_id,
         customer_id=customer.id if customer else None,
         customer_phone=phone,

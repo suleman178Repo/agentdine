@@ -1,9 +1,9 @@
 from sqlalchemy.orm import Session
 from backend.db.models import MenuItem, Inventory
 
-def validate_order(order_items: list, db: Session) -> dict:
+def validate_order(order_items: list, db: Session, restaurant_id: int) -> dict:
     """
-    Kitchen Agent - validates order against real inventory.
+    Kitchen Agent - validates order against this restaurant's real inventory.
     """
     validated = []
     issues = []
@@ -14,6 +14,7 @@ def validate_order(order_items: list, db: Session) -> dict:
         customization = item.get("customization", "")
 
         menu_item = db.query(MenuItem).filter(
+            MenuItem.restaurant_id == restaurant_id,
             MenuItem.name.ilike(f"%{item_name}%"),
             MenuItem.is_available == True
         ).first()
@@ -27,13 +28,15 @@ def validate_order(order_items: list, db: Session) -> dict:
             continue
 
         inventory = db.query(Inventory).filter(
+            Inventory.restaurant_id == restaurant_id,
             Inventory.menu_item_id == menu_item.id
         ).first()
 
         if not inventory or inventory.quantity_available < quantity:
             available = inventory.quantity_available if inventory else 0
-            
+
             alternative = db.query(MenuItem).filter(
+                MenuItem.restaurant_id == restaurant_id,
                 MenuItem.category == menu_item.category,
                 MenuItem.id != menu_item.id,
                 MenuItem.is_available == True

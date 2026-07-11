@@ -14,13 +14,17 @@ os.environ.setdefault("WHATSAPP_VERIFY_TOKEN", "test_verify_token")
 
 from backend.db.database import SessionLocal, Base, engine
 from backend.db.models import MenuItem, Inventory, Customer, Order, OrderItem
+from tests.factories import ensure_restaurant, RID
 
 
 def setup_module(module):
     """Create test database and tables."""
-    # Create tables in the sqlite test DB
+    # Create tables in the test DB
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    _s = SessionLocal()
+    ensure_restaurant(_s)
+    _s.close()
 
 
 def teardown_module(module):
@@ -32,10 +36,10 @@ def teardown_module(module):
 
 
 def create_menu_item(session, name="Test Item", price=100, qty=10):
-    item = MenuItem(name=name, name_urdu=None, price=price, category="Test", is_available=True)
+    item = MenuItem(restaurant_id=RID, name=name, name_urdu=None, price=price, category="Test", is_available=True)
     session.add(item)
     session.flush()
-    inv = Inventory(menu_item_id=item.id, quantity_available=qty, low_stock_threshold=1)
+    inv = Inventory(restaurant_id=RID, menu_item_id=item.id, quantity_available=qty, low_stock_threshold=1)
     session.add(inv)
     session.commit()
     return item

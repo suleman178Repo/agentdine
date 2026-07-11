@@ -7,15 +7,20 @@ from backend.db.schemas import OrderCreate, OrderResponse
 
 router = APIRouter()
 
+# Scoped by the authenticated restaurant once auth (M2) lands; demo tenant for now.
+DEFAULT_RESTAURANT_ID = 1
+
 
 @router.post("/orders", response_model=OrderResponse)
 def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
+    restaurant_id = DEFAULT_RESTAURANT_ID
     total_amount = 0
     validated_items = []
 
     # Step 1 - Validate each item and check inventory
     for item in order_data.items:
         menu_item = db.query(MenuItem).filter(
+            MenuItem.restaurant_id == restaurant_id,
             MenuItem.id == item.menu_item_id,
             MenuItem.is_available == True
         ).first()
@@ -27,6 +32,7 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
             )
 
         inventory = db.query(Inventory).filter(
+            Inventory.restaurant_id == restaurant_id,
             Inventory.menu_item_id == item.menu_item_id
         ).first()
 
@@ -53,10 +59,14 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
     # - total_orders >= 10 => "vip"
     # - last order > 90 days ago => "inactive"
     # - otherwise => "active"
-    customer = db.query(Customer).filter(Customer.phone == order_data.customer_phone).first()
+    customer = db.query(Customer).filter(
+        Customer.restaurant_id == restaurant_id,
+        Customer.phone == order_data.customer_phone
+    ).first()
     now = datetime.utcnow()
     if not customer:
         customer = Customer(
+            restaurant_id=restaurant_id,
             phone=order_data.customer_phone,
             total_orders=0,
             total_spent=0,
@@ -68,6 +78,7 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
 
     # Create the order (link to customer_id)
     new_order = Order(
+        restaurant_id=restaurant_id,
         customer_phone=order_data.customer_phone,
         customer_id=customer.id,
         status="confirmed",
@@ -81,6 +92,7 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
     order_items = []
     for validated in validated_items:
         order_item = OrderItem(
+            restaurant_id=restaurant_id,
             order_id=new_order.id,
             menu_item_id=validated["menu_item"].id,
             quantity=validated["quantity"],
@@ -145,7 +157,9 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
 
 @router.get("/orders")
 def get_orders(db: Session = Depends(get_db)):
-    orders = db.query(Order).order_by(Order.created_at.desc()).all()
+    orders = db.query(Order).filter(
+        Order.restaurant_id == DEFAULT_RESTAURANT_ID
+    ).order_by(Order.created_at.desc()).all()
 
     result = []
     for order in orders:

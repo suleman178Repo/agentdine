@@ -95,7 +95,8 @@ def generate(days: int = 90, reset: bool = False) -> None:
             db.commit()
             print(f"Wiped {len(seed_order_ids)} old synthetic orders.")
 
-        menu = db.query(MenuItem).all()
+        restaurant_id = 1  # synthetic data belongs to the demo restaurant
+        menu = db.query(MenuItem).filter(MenuItem.restaurant_id == restaurant_id).all()
         if not menu:
             print("No menu items. Run `python -m backend.seed` first.")
             return
@@ -106,9 +107,11 @@ def generate(days: int = 90, reset: bool = False) -> None:
         phone_to_customer = {}
         now = datetime.utcnow()
         for phone in CUSTOMER_POOL:
-            cust = db.query(Customer).filter(Customer.phone == phone).first()
+            cust = db.query(Customer).filter(
+                Customer.restaurant_id == restaurant_id, Customer.phone == phone
+            ).first()
             if not cust:
-                cust = Customer(phone=phone, total_orders=0, total_spent=0, tag="new")
+                cust = Customer(restaurant_id=restaurant_id, phone=phone, total_orders=0, total_spent=0, tag="new")
                 db.add(cust)
                 db.flush()
             phone_to_customer[phone] = cust
@@ -143,6 +146,7 @@ def generate(days: int = 90, reset: bool = False) -> None:
                     continue
 
                 order = Order(
+                    restaurant_id=restaurant_id,
                     customer_phone=phone,
                     customer_id=customer.id,
                     status="confirmed",
@@ -154,6 +158,7 @@ def generate(days: int = 90, reset: bool = False) -> None:
                 db.flush()
                 for menu_item_id, qty, price in line_rows:
                     db.add(OrderItem(
+                        restaurant_id=restaurant_id,
                         order_id=order.id,
                         menu_item_id=menu_item_id,
                         quantity=qty,

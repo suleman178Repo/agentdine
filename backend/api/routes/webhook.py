@@ -29,9 +29,15 @@ processed_webhook_events = {}
 redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
+# Until WhatsApp routing (M4) resolves the tenant from phone_number_id, chat
+# defaults to the demo restaurant.
+DEFAULT_RESTAURANT_ID = 1
+
+
 class ChatMessage(BaseModel):
     customer_phone: str
     message: str
+    restaurant_id: int = DEFAULT_RESTAURANT_ID
 
 
 def cleanup_processed_events() -> None:
@@ -89,9 +95,9 @@ def validate_webhook_signature(raw_body: bytes, signature_header: str | None) ->
     return hmac.compare_digest(expected_signature, incoming_signature)
 
 
-def get_conversation_history(phone: str) -> list:
+def get_conversation_history(restaurant_id: int, phone: str) -> list:
     """Load history from Redis."""
-    key = f"{REDIS_SESSION_KEY_PREFIX}{phone}"
+    key = f"agentdine:{restaurant_id}:session:{phone}"
     try:
         data = redis_client.get(key)
         if data:
@@ -101,9 +107,9 @@ def get_conversation_history(phone: str) -> list:
     return []
 
 
-def save_conversation_history(phone: str, history: list) -> None:
+def save_conversation_history(restaurant_id: int, phone: str, history: list) -> None:
     """Save history to Redis with 30-minute expiry."""
-    key = f"{REDIS_SESSION_KEY_PREFIX}{phone}"
+    key = f"agentdine:{restaurant_id}:session:{phone}"
     try:
         redis_client.set(key, json.dumps(history), ex=1800)
     except Exception as exc:
@@ -111,17 +117,20 @@ def save_conversation_history(phone: str, history: list) -> None:
 
 
 def process_chat_message(data: ChatMessage, db: Session) -> dict:
+    restaurant_id = data.restaurant_id
     # 1. Load history from Redis
-    history = get_conversation_history(data.customer_phone)
+    history = get_conversation_history(restaurant_id, data.customer_phone)
 
-    # 2. Get real menu from database for the agent
+    # 2. Get this restaurant's menu for the agent
     menu_items = db.query(MenuItem).filter(
+        MenuItem.restaurant_id == restaurant_id,
         MenuItem.is_available == True
     ).all()
 
     menu = []
     for item in menu_items:
         inventory = db.query(Inventory).filter(
+            Inventory.restaurant_id == restaurant_id,
             Inventory.menu_item_id == item.id
         ).first()
         stock = inventory.quantity_available if inventory else 0
@@ -134,6 +143,7 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
 
     # 3. Prepare initial state for LangGraph
     initial_state = {
+        "restaurant_id": restaurant_id,
         "customer_phone": data.customer_phone,
         "message": data.message,
         "history": history,
@@ -151,7 +161,7 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
         final_state = agent_app.invoke(initial_state)
         
         # 5. Save updated history back to Redis
-        save_conversation_history(data.customer_phone, final_state["history"])
+        save_conversation_history(restaurant_id, data.customer_phone, final_state["history"])
 
         return {
             "reply": final_state["reply"],
