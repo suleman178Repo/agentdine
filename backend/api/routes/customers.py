@@ -50,6 +50,10 @@ def get_customers(
                 "address": customer.address,
                 "total_orders": customer.total_orders or 0,
                 "total_spent": float(customer.total_spent or 0),
+                "successful_orders": customer.successful_orders or 0,
+                "failed_deliveries": customer.failed_deliveries or 0,
+                "is_blacklisted": customer.is_blacklisted,
+                "loyalty_reward_pct": customer.loyalty_reward_pct,
                 "first_order_at": customer.first_order_at,
                 "last_order_at": customer.last_order_at,
                 "tag": customer.tag,
@@ -99,6 +103,10 @@ def get_customer(
         "address": customer.address,
         "total_orders": customer.total_orders or 0,
         "total_spent": float(customer.total_spent or 0),
+        "successful_orders": customer.successful_orders or 0,
+        "failed_deliveries": customer.failed_deliveries or 0,
+        "is_blacklisted": customer.is_blacklisted,
+        "loyalty_reward_pct": customer.loyalty_reward_pct,
         "first_order_at": customer.first_order_at,
         "last_order_at": customer.last_order_at,
         "tag": customer.tag,
@@ -115,3 +123,39 @@ def get_customer(
             for order in recent_orders
         ],
     }
+
+
+def _get_owned_customer(db: Session, restaurant_id: int, customer_id: int) -> Customer:
+    customer = db.query(Customer).filter(
+        Customer.id == customer_id, Customer.restaurant_id == restaurant_id
+    ).first()
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    return customer
+
+
+@router.post("/customers/{customer_id}/blacklist")
+def blacklist_customer(
+    customer_id: int,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    """Manually blacklist a customer (owner override)."""
+    customer = _get_owned_customer(db, restaurant_id, customer_id)
+    customer.is_blacklisted = True
+    db.commit()
+    return {"id": customer.id, "is_blacklisted": True}
+
+
+@router.delete("/customers/{customer_id}/blacklist")
+def unblacklist_customer(
+    customer_id: int,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    """Remove a customer from the blacklist and give them a clean slate."""
+    customer = _get_owned_customer(db, restaurant_id, customer_id)
+    customer.is_blacklisted = False
+    customer.failed_deliveries = 0
+    db.commit()
+    return {"id": customer.id, "is_blacklisted": False, "failed_deliveries": 0}

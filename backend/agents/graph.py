@@ -65,6 +65,29 @@ def determine_customer_tag(total_orders: int, total_spent: float, last_order_at:
         return "inactive"
     return "active"
 
+def _blacklist_reply(message: str) -> str:
+    """Polite refusal for a blacklisted customer, matched to their language."""
+    from backend.agents.feedback_agent import detect_script
+    script = detect_script(message)
+    if script == "urdu_script":
+        return "معذرت، اس وقت ہم آپ کا آرڈر قبول نہیں کر سکتے۔ براہ کرم ریسٹورنٹ سے رابطہ کریں۔"
+    if script == "english":
+        return "Sorry, we're unable to accept your order at this time. Please contact the restaurant."
+    return "Maazrat, is waqt hum aapka order accept nahi kar sakte. Baraye meherbani restaurant se rabta karein."
+
+
+def blocked_node(state: AgentState) -> AgentState:
+    """Blacklisted customer: refuse politely and take no order."""
+    reply = _blacklist_reply(state["message"])
+    history = state["history"] + [
+        {"role": "user", "content": state["message"]},
+        {"role": "assistant", "content": reply},
+    ]
+    logger.info("order_blocked_blacklisted restaurant_id=%s phone=%s",
+                state["restaurant_id"], state["customer_phone"])
+    return {**state, "reply": reply, "history": history, "order_confirmed": None}
+
+
 def feedback_node(state: AgentState) -> AgentState:
     """Capture a post-order rating and thank the customer in their language."""
     restaurant_id = state["restaurant_id"]
@@ -267,6 +290,14 @@ def route_intent(state: AgentState):
     """
     restaurant_id = state["restaurant_id"]
     phone = state["customer_phone"]
+
+    # Blacklisted customers cannot place orders.
+    customer = state["db"].query(Customer).filter(
+        Customer.restaurant_id == restaurant_id, Customer.phone == phone
+    ).first()
+    if customer and customer.is_blacklisted:
+        return "blocked"
+
     try:
         pending = redis_client.get(_feedback_pending_key(restaurant_id, phone))
     except Exception:
@@ -293,9 +324,13 @@ workflow.add_node("waiter", waiter_node)
 workflow.add_node("kitchen", kitchen_node)
 workflow.add_node("persistence", persistence_node)
 workflow.add_node("feedback", feedback_node)
-workflow.set_conditional_entry_point(route_intent, {"waiter": "waiter", "feedback": "feedback"})
+workflow.add_node("blocked", blocked_node)
+workflow.set_conditional_entry_point(
+    route_intent, {"waiter": "waiter", "feedback": "feedback", "blocked": "blocked"}
+)
 workflow.add_conditional_edges("waiter", should_continue_to_kitchen, {"kitchen": "kitchen", END: END})
 workflow.add_conditional_edges("kitchen", should_continue_to_persistence, {"persistence": "persistence", "waiter": "waiter"})
 workflow.add_edge("persistence", END)
 workflow.add_edge("feedback", END)
+workflow.add_edge("blocked", END)
 agent_app = workflow.compile()

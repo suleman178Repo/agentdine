@@ -13,6 +13,9 @@ from backend.core import order_status as OS
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+# Customer-fault failed deliveries before a customer is blacklisted.
+BLACKLIST_THRESHOLD = 3
+
 
 class OrderStatusUpdate(BaseModel):
     status: str
@@ -288,8 +291,21 @@ def _handle_successful_delivery(db: Session, order: Order, customer: Customer, r
 
 
 def _handle_failed_delivery(db: Session, customer: Customer, reason: str) -> None:
-    """Placeholder for D2 (blacklisting). Filled in the next phase."""
-    return
+    """
+    Count a strike only when the failure is the customer's fault (wrong address,
+    unreachable, refused). Restaurant/rider mistakes never penalize the customer.
+    Three customer-fault strikes -> blacklisted for this restaurant.
+    """
+    if not customer or reason not in OS.CUSTOMER_FAULT_REASONS:
+        return
+    customer.failed_deliveries = (customer.failed_deliveries or 0) + 1
+    if customer.failed_deliveries >= BLACKLIST_THRESHOLD:
+        customer.is_blacklisted = True
+        logger.info(
+            "customer_blacklisted restaurant_id=%s phone=%s strikes=%s",
+            customer.restaurant_id, customer.customer_phone if hasattr(customer, "customer_phone") else customer.phone,
+            customer.failed_deliveries,
+        )
 
 
 def _request_feedback_on_delivery(db: Session, order: Order, customer: Customer, restaurant_id: int) -> None:
