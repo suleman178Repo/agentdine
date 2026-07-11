@@ -1,13 +1,13 @@
 """
-Manager Agent - backend business intelligence.
+Manager Agent - backend business intelligence (tenant-scoped).
 
-Unlike the Waiter (LLM-driven) this agent is pure data: it reads historical
-order data from PostgreSQL and turns it into the analytics the proposal promises
-- sales summaries, top sellers, peak hours, low-stock alerts - plus Prophet-based
-demand forecasting that produces a daily preparation brief for the owner.
+Unlike the Waiter (LLM-driven) this agent is pure data: it reads a single
+restaurant's order history from PostgreSQL and turns it into analytics - sales
+summaries, top sellers, peak hours, low-stock alerts - plus Prophet-based demand
+forecasting that produces a daily preparation brief for the owner.
 
-All functions take a SQLAlchemy Session and return plain dicts/lists so they can
-be served directly by the analytics API and consumed by Suleman's dashboard.
+Every function takes `restaurant_id` and filters strictly by it, so one
+restaurant's analytics can never include another restaurant's data.
 """
 import logging
 import os
@@ -74,21 +74,20 @@ def _suppress_stan_output():
 # --------------------------------------------------------------------------- #
 # Descriptive analytics
 # --------------------------------------------------------------------------- #
-def sales_summary(db: Session, days: int = 30) -> dict:
+def sales_summary(db: Session, restaurant_id: int, days: int = 30) -> dict:
     """Headline KPIs for the last `days` days."""
     since = datetime.utcnow() - timedelta(days=days)
-    q = db.query(
+    order_count, revenue = db.query(
         func.count(Order.id),
         func.coalesce(func.sum(Order.total_amount), 0),
-    ).filter(Order.created_at >= since)
-    order_count, revenue = q.first()
+    ).filter(Order.restaurant_id == restaurant_id, Order.created_at >= since).first()
     order_count = int(order_count or 0)
     revenue = float(revenue or 0)
     avg_order = round(revenue / order_count, 2) if order_count else 0.0
 
     items_sold = db.query(func.coalesce(func.sum(OrderItem.quantity), 0)).join(
         Order, OrderItem.order_id == Order.id
-    ).filter(Order.created_at >= since).scalar()
+    ).filter(Order.restaurant_id == restaurant_id, Order.created_at >= since).scalar()
 
     return {
         "window_days": days,
@@ -99,14 +98,16 @@ def sales_summary(db: Session, days: int = 30) -> dict:
     }
 
 
-def sales_timeseries(db: Session, days: int = 30) -> list:
+def sales_timeseries(db: Session, restaurant_id: int, days: int = 30) -> list:
     """Daily revenue + order count, gap-filled so the chart has no holes."""
     since = (datetime.utcnow() - timedelta(days=days)).date()
     rows = db.query(
         func.date(Order.created_at).label("day"),
         func.count(Order.id),
         func.coalesce(func.sum(Order.total_amount), 0),
-    ).filter(func.date(Order.created_at) >= since).group_by("day").order_by("day").all()
+    ).filter(
+        Order.restaurant_id == restaurant_id, func.date(Order.created_at) >= since
+    ).group_by("day").order_by("day").all()
 
     by_day = {(r[0] if isinstance(r[0], str) else r[0].isoformat()): (int(r[1]), float(r[2])) for r in rows}
     series = []
@@ -117,7 +118,7 @@ def sales_timeseries(db: Session, days: int = 30) -> list:
     return series
 
 
-def top_items(db: Session, days: int = 30, limit: int = 10) -> list:
+def top_items(db: Session, restaurant_id: int, days: int = 30, limit: int = 10) -> list:
     """Best-selling menu items by quantity in the window."""
     since = datetime.utcnow() - timedelta(days=days)
     rows = db.query(
@@ -128,7 +129,9 @@ def top_items(db: Session, days: int = 30, limit: int = 10) -> list:
         func.sum(OrderItem.quantity * OrderItem.price).label("revenue"),
     ).join(OrderItem, OrderItem.menu_item_id == MenuItem.id).join(
         Order, OrderItem.order_id == Order.id
-    ).filter(Order.created_at >= since).group_by(
+    ).filter(
+        Order.restaurant_id == restaurant_id, Order.created_at >= since
+    ).group_by(
         MenuItem.id, MenuItem.name, MenuItem.category
     ).order_by(func.sum(OrderItem.quantity).desc()).limit(limit).all()
 
@@ -144,12 +147,11 @@ def top_items(db: Session, days: int = 30, limit: int = 10) -> list:
     ]
 
 
-def frequently_bought_together(db: Session, menu_item_id: int, limit: int = 3) -> list:
+def frequently_bought_together(db: Session, restaurant_id: int, menu_item_id: int, limit: int = 3) -> list:
     """
     Market-basket analysis: items that most often appear in the same order as the
     given item. Powers data-driven upselling ("customers who bought X also
-    bought Y") instead of random add-on suggestions. Only in-stock, available
-    items are returned so we never upsell something we can't serve.
+    bought Y"). Only in-stock, available items of THIS restaurant are returned.
     """
     oi_self = OrderItem
     oi_other = OrderItem.__table__.alias("oi_other")
@@ -165,7 +167,9 @@ def frequently_bought_together(db: Session, menu_item_id: int, limit: int = 3) -
     ).join(MenuItem, MenuItem.id == oi_other.c.menu_item_id).join(
         Inventory, Inventory.menu_item_id == MenuItem.id
     ).filter(
+        oi_self.restaurant_id == restaurant_id,
         oi_self.menu_item_id == menu_item_id,
+        MenuItem.restaurant_id == restaurant_id,
         MenuItem.is_available == True,  # noqa: E712
         Inventory.quantity_available > 0,
     ).group_by(MenuItem.id, MenuItem.name, MenuItem.category).order_by(
@@ -178,24 +182,27 @@ def frequently_bought_together(db: Session, menu_item_id: int, limit: int = 3) -
     ]
 
 
-def peak_hours(db: Session, days: int = 30) -> list:
+def peak_hours(db: Session, restaurant_id: int, days: int = 30) -> list:
     """Order volume by hour of day - drives staffing insight."""
     since = datetime.utcnow() - timedelta(days=days)
     rows = db.query(
         func.extract("hour", Order.created_at).label("hour"),
         func.count(Order.id),
-    ).filter(Order.created_at >= since).group_by("hour").order_by("hour").all()
+    ).filter(
+        Order.restaurant_id == restaurant_id, Order.created_at >= since
+    ).group_by("hour").order_by("hour").all()
     counts = {int(r[0]): int(r[1]) for r in rows}
     return [{"hour": h, "orders": counts.get(h, 0)} for h in range(24)]
 
 
-def low_stock_alerts(db: Session) -> list:
+def low_stock_alerts(db: Session, restaurant_id: int) -> list:
     """Items at or below their low-stock threshold."""
     rows = db.query(MenuItem, Inventory).join(
         Inventory, Inventory.menu_item_id == MenuItem.id
-    ).filter(Inventory.quantity_available <= Inventory.low_stock_threshold).order_by(
-        Inventory.quantity_available.asc()
-    ).all()
+    ).filter(
+        MenuItem.restaurant_id == restaurant_id,
+        Inventory.quantity_available <= Inventory.low_stock_threshold,
+    ).order_by(Inventory.quantity_available.asc()).all()
     return [
         {
             "menu_item_id": mi.id,
@@ -213,7 +220,6 @@ def low_stock_alerts(db: Session) -> list:
 # End-of-day discounts (perishable clearance)
 # --------------------------------------------------------------------------- #
 # Discount tiers keyed by "days of cover" = current stock / average daily sales.
-# The more days of unsold perishable stock on hand, the deeper the clearance.
 DISCOUNT_TIERS = [
     (3.0, 30),  # > 3 days of stock -> 30% off
     (2.0, 20),  # 2-3 days          -> 20% off
@@ -221,15 +227,19 @@ DISCOUNT_TIERS = [
 ]
 
 
-def _avg_daily_sales(db: Session, menu_item_id: int, days: int = 30) -> float:
+def _avg_daily_sales(db: Session, restaurant_id: int, menu_item_id: int, days: int = 30) -> float:
     since = datetime.utcnow() - timedelta(days=days)
     total = db.query(func.coalesce(func.sum(OrderItem.quantity), 0)).join(
         Order, OrderItem.order_id == Order.id
-    ).filter(OrderItem.menu_item_id == menu_item_id, Order.created_at >= since).scalar()
+    ).filter(
+        Order.restaurant_id == restaurant_id,
+        OrderItem.menu_item_id == menu_item_id,
+        Order.created_at >= since,
+    ).scalar()
     return float(total or 0) / days
 
 
-def eod_discount_plan(db: Session, days: int = 30) -> dict:
+def eod_discount_plan(db: Session, restaurant_id: int, days: int = 30) -> dict:
     """
     Recommend end-of-day clearance discounts on perishable items that are
     overstocked relative to how fast they sell. Shelf-stable drinks are excluded.
@@ -237,6 +247,7 @@ def eod_discount_plan(db: Session, days: int = 30) -> dict:
     items = db.query(MenuItem, Inventory).join(
         Inventory, Inventory.menu_item_id == MenuItem.id
     ).filter(
+        MenuItem.restaurant_id == restaurant_id,
         MenuItem.is_available == True,  # noqa: E712
         MenuItem.is_perishable == True,  # noqa: E712
         Inventory.quantity_available > 0,
@@ -244,9 +255,8 @@ def eod_discount_plan(db: Session, days: int = 30) -> dict:
 
     discounts = []
     for mi, inv in items:
-        daily = _avg_daily_sales(db, mi.id, days)
-        # No sales history -> can't judge overstock; skip conservatively.
-        if daily <= 0:
+        daily = _avg_daily_sales(db, restaurant_id, mi.id, days)
+        if daily <= 0:  # no sales history -> can't judge overstock; skip
             continue
         days_cover = inv.quantity_available / daily
 
@@ -301,25 +311,23 @@ def eod_broadcast_message(discounts: list) -> str | None:
 # --------------------------------------------------------------------------- #
 # Customer feedback analytics
 # --------------------------------------------------------------------------- #
-def feedback_summary(db: Session, days: int = 30) -> dict:
+def feedback_summary(db: Session, restaurant_id: int, days: int = 30) -> dict:
     """Average rating, response count, and rating/sentiment distribution."""
     since = datetime.utcnow() - timedelta(days=days)
-    base = db.query(Feedback).filter(Feedback.created_at >= since)
+    scope = (Feedback.restaurant_id == restaurant_id, Feedback.created_at >= since)
 
-    total = base.count()
-    avg = db.query(func.avg(Feedback.rating)).filter(
-        Feedback.created_at >= since, Feedback.rating.isnot(None)
-    ).scalar()
+    total = db.query(Feedback).filter(*scope).count()
+    avg = db.query(func.avg(Feedback.rating)).filter(*scope, Feedback.rating.isnot(None)).scalar()
 
     dist = {str(i): 0 for i in range(1, 6)}
     for rating, count in db.query(Feedback.rating, func.count(Feedback.id)).filter(
-        Feedback.created_at >= since, Feedback.rating.isnot(None)
+        *scope, Feedback.rating.isnot(None)
     ).group_by(Feedback.rating).all():
         dist[str(int(rating))] = int(count)
 
     sentiment = {"positive": 0, "neutral": 0, "negative": 0}
     for sent, count in db.query(Feedback.sentiment, func.count(Feedback.id)).filter(
-        Feedback.created_at >= since, Feedback.sentiment.isnot(None)
+        *scope, Feedback.sentiment.isnot(None)
     ).group_by(Feedback.sentiment).all():
         if sent in sentiment:
             sentiment[sent] = int(count)
@@ -333,9 +341,11 @@ def feedback_summary(db: Session, days: int = 30) -> dict:
     }
 
 
-def recent_feedback(db: Session, limit: int = 20) -> list:
+def recent_feedback(db: Session, restaurant_id: int, limit: int = 20) -> list:
     """Most recent feedback entries for the dashboard feed."""
-    rows = db.query(Feedback).order_by(Feedback.created_at.desc()).limit(limit).all()
+    rows = db.query(Feedback).filter(
+        Feedback.restaurant_id == restaurant_id
+    ).order_by(Feedback.created_at.desc()).limit(limit).all()
     return [
         {
             "id": f.id,
@@ -353,13 +363,14 @@ def recent_feedback(db: Session, limit: int = 20) -> list:
 # --------------------------------------------------------------------------- #
 # Predictive analytics (Prophet)
 # --------------------------------------------------------------------------- #
-def _daily_quantity_frame(db: Session, menu_item_id: int) -> "pd.DataFrame":
+def _daily_quantity_frame(db: Session, restaurant_id: int, menu_item_id: int) -> "pd.DataFrame":
     """Prophet-shaped frame (ds, y) of daily quantity sold for one item."""
     rows = db.query(
         func.date(Order.created_at).label("day"),
         func.sum(OrderItem.quantity),
     ).join(Order, OrderItem.order_id == Order.id).filter(
-        OrderItem.menu_item_id == menu_item_id
+        Order.restaurant_id == restaurant_id,
+        OrderItem.menu_item_id == menu_item_id,
     ).group_by("day").order_by("day").all()
 
     if not rows:
@@ -374,14 +385,16 @@ def _daily_quantity_frame(db: Session, menu_item_id: int) -> "pd.DataFrame":
     return df
 
 
-def forecast_item_demand(db: Session, menu_item_id: int, horizon_days: int = 7) -> dict:
+def forecast_item_demand(db: Session, restaurant_id: int, menu_item_id: int, horizon_days: int = 7) -> dict:
     """Forecast daily demand for one item over the next `horizon_days`."""
     from prophet import Prophet  # imported lazily; heavy import
 
-    menu_item = db.query(MenuItem).filter(MenuItem.id == menu_item_id).first()
+    menu_item = db.query(MenuItem).filter(
+        MenuItem.restaurant_id == restaurant_id, MenuItem.id == menu_item_id
+    ).first()
     name = menu_item.name if menu_item else f"item {menu_item_id}"
 
-    df = _daily_quantity_frame(db, menu_item_id)
+    df = _daily_quantity_frame(db, restaurant_id, menu_item_id)
     if len(df) < MIN_HISTORY_DAYS:
         return {
             "menu_item_id": menu_item_id,
@@ -420,17 +433,20 @@ def forecast_item_demand(db: Session, menu_item_id: int, horizon_days: int = 7) 
     }
 
 
-def daily_prep_brief(db: Session, horizon_days: int = 1) -> dict:
+def daily_prep_brief(db: Session, restaurant_id: int, horizon_days: int = 1) -> dict:
     """
     For every menu item, forecast demand for the next `horizon_days`, compare
     against current stock, and emit an actionable preparation recommendation.
-    This is the "daily prep brief" the proposal promises the owner.
     """
-    menu_items = db.query(MenuItem).filter(MenuItem.is_available == True).all()  # noqa: E712
+    menu_items = db.query(MenuItem).filter(
+        MenuItem.restaurant_id == restaurant_id, MenuItem.is_available == True  # noqa: E712
+    ).all()
     briefs = []
     for mi in menu_items:
-        fc = forecast_item_demand(db, mi.id, horizon_days=horizon_days)
-        inv = db.query(Inventory).filter(Inventory.menu_item_id == mi.id).first()
+        fc = forecast_item_demand(db, restaurant_id, mi.id, horizon_days=horizon_days)
+        inv = db.query(Inventory).filter(
+            Inventory.restaurant_id == restaurant_id, Inventory.menu_item_id == mi.id
+        ).first()
         on_hand = inv.quantity_available if inv else 0
         predicted = sum(d["predicted_quantity"] for d in fc["forecast"]) if fc["status"] == "ok" else None
 

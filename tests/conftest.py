@@ -44,13 +44,10 @@ import pytest  # noqa: E402
 from backend.agents.graph import redis_client  # noqa: E402
 from backend.db.database import engine  # noqa: E402
 
-_KEY_PATTERNS = [
-    "agentdine:lock:*",
-    "agentdine:feedback:pending:*",
-    "agentdine:session:*",
-    "agentdine:webhook:event:*",
-    "agentdine:analytics:*",
-]
+# Clear every AgentDine Redis key (locks, sessions, feedback windows, analytics
+# cache) — keys are namespaced per restaurant (agentdine:{id}:...), so a single
+# wildcard is the robust way to isolate tests.
+_KEY_PATTERNS = ["agentdine:*"]
 
 
 @pytest.fixture(autouse=True)

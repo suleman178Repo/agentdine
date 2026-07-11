@@ -1,19 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from backend.db.database import get_db
+from backend.core.deps import get_current_restaurant_id
 from backend.db.models import Order, OrderItem, MenuItem, Inventory, Customer
 from datetime import datetime
 from backend.db.schemas import OrderCreate, OrderResponse
 
 router = APIRouter()
 
-# Scoped by the authenticated restaurant once auth (M2) lands; demo tenant for now.
-DEFAULT_RESTAURANT_ID = 1
-
 
 @router.post("/orders", response_model=OrderResponse)
-def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
-    restaurant_id = DEFAULT_RESTAURANT_ID
+def create_order(
+    order_data: OrderCreate,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
     total_amount = 0
     validated_items = []
 
@@ -156,9 +157,12 @@ def create_order(order_data: OrderCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/orders")
-def get_orders(db: Session = Depends(get_db)):
+def get_orders(
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
     orders = db.query(Order).filter(
-        Order.restaurant_id == DEFAULT_RESTAURANT_ID
+        Order.restaurant_id == restaurant_id
     ).order_by(Order.created_at.desc()).all()
 
     result = []

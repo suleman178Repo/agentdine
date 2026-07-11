@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from backend.core.deps import get_current_restaurant_id
 from backend.db.database import get_db
 from backend.db.models import Customer
 from backend.agents import manager_agent
@@ -28,21 +29,32 @@ class BroadcastRequest(BaseModel):
 
 
 @router.get("/eod-discounts")
-def get_eod_discounts(db: Session = Depends(get_db)):
+def get_eod_discounts(
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
     """Recommended end-of-day discounts + a ready-to-send broadcast message."""
-    return manager_agent.eod_discount_plan(db)
+    return manager_agent.eod_discount_plan(db, restaurant_id)
 
 
 @router.post("/eod-broadcast")
-def eod_broadcast(req: BroadcastRequest, db: Session = Depends(get_db)):
-    plan = manager_agent.eod_discount_plan(db)
+def eod_broadcast(
+    req: BroadcastRequest,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    plan = manager_agent.eod_discount_plan(db, restaurant_id)
     if not plan["discounts"]:
         return {"status": "no_discounts", "sent": 0, "recipients": []}
 
     since = datetime.utcnow() - timedelta(days=req.days_active)
     customers = (
         db.query(Customer)
-        .filter(Customer.last_order_at.isnot(None), Customer.last_order_at >= since)
+        .filter(
+            Customer.restaurant_id == restaurant_id,
+            Customer.last_order_at.isnot(None),
+            Customer.last_order_at >= since,
+        )
         .order_by(Customer.last_order_at.desc())
         .limit(req.limit)
         .all()

@@ -35,11 +35,13 @@ def teardown_module(module):
         pass
 
 
-def create_menu_item(session, name="Test Item", price=100, qty=10):
-    item = MenuItem(restaurant_id=RID, name=name, name_urdu=None, price=price, category="Test", is_available=True)
+def create_menu_item(session, restaurant_id, name="Test Item", price=100, qty=10):
+    item = MenuItem(restaurant_id=restaurant_id, name=name, name_urdu=None, price=price,
+                    category="Test", is_available=True)
     session.add(item)
     session.flush()
-    inv = Inventory(restaurant_id=RID, menu_item_id=item.id, quantity_available=qty, low_stock_threshold=1)
+    inv = Inventory(restaurant_id=restaurant_id, menu_item_id=item.id,
+                    quantity_available=qty, low_stock_threshold=1)
     session.add(inv)
     session.commit()
     return item
@@ -47,12 +49,13 @@ def create_menu_item(session, name="Test Item", price=100, qty=10):
 
 def test_create_order_creates_customer_and_deducts_inventory():
     from backend.main import app
+    from tests.factories import signup
 
     client = TestClient(app)
+    headers, rid = signup(client, email="orders1@test.com", name="Orders One")
 
     db = SessionLocal()
-    # seed one menu item
-    item = create_menu_item(db, name="Zinger Test", price=200, qty=5)
+    item = create_menu_item(db, rid, name="Zinger Test", price=200, qty=5)
 
     payload = {
         "customer_phone": "+923001111111",
@@ -60,32 +63,37 @@ def test_create_order_creates_customer_and_deducts_inventory():
         "items": [{"menu_item_id": item.id, "quantity": 2}]
     }
 
-    resp = client.post("/orders", json=payload)
+    resp = client.post("/orders", json=payload, headers=headers)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["customer_phone"] == payload["customer_phone"]
     assert body["total_amount"] == 400.0
 
-    # verify customer created and metrics updated
-    customer = db.query(Customer).filter(Customer.phone == payload["customer_phone"]).first()
+    # verify customer created and metrics updated (scoped to this restaurant)
+    customer = db.query(Customer).filter(
+        Customer.restaurant_id == rid, Customer.phone == payload["customer_phone"]
+    ).first()
     assert customer is not None
     assert customer.total_orders == 1
     assert float(customer.total_spent) == 400.0
 
     # inventory deducted
-    inv = db.query(Inventory).filter(Inventory.menu_item_id == item.id).first()
+    inv = db.query(Inventory).filter(
+        Inventory.restaurant_id == rid, Inventory.menu_item_id == item.id
+    ).first()
     assert inv.quantity_available == 3
     db.close()
 
 
 def test_insufficient_stock_returns_400_and_no_customer_created():
     from backend.main import app
+    from tests.factories import signup
 
     client = TestClient(app)
+    headers, rid = signup(client, email="orders2@test.com", name="Orders Two")
 
     db = SessionLocal()
-    # seed one menu item with low stock
-    item = create_menu_item(db, name="Low Stock Item", price=50, qty=1)
+    item = create_menu_item(db, rid, name="Low Stock Item", price=50, qty=1)
 
     payload = {
         "customer_phone": "+923002222222",
@@ -93,7 +101,7 @@ def test_insufficient_stock_returns_400_and_no_customer_created():
         "items": [{"menu_item_id": item.id, "quantity": 2}]
     }
 
-    resp = client.post("/orders", json=payload)
+    resp = client.post("/orders", json=payload, headers=headers)
     assert resp.status_code == 400
 
     # verify no customer created

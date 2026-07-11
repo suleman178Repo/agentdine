@@ -50,7 +50,7 @@ def test_eod_discount_targets_overstocked_perishable_only(db):
         _order_with(db, pepsi, 3, d)
     db.commit()
 
-    plan = manager_agent.eod_discount_plan(db, days=30)
+    plan = manager_agent.eod_discount_plan(db, RID, days=30)
     names = {d["name"]: d for d in plan["discounts"]}
 
     assert "Chicken Biryani" in names
@@ -71,7 +71,7 @@ def test_eod_discount_skips_items_that_will_sell_out(db):
         _order_with(db, karahi, 5, d)  # 5/day, only 2 in stock
     db.commit()
 
-    plan = manager_agent.eod_discount_plan(db, days=30)
+    plan = manager_agent.eod_discount_plan(db, RID, days=30)
     assert all(d["name"] != "Chicken Karahi" for d in plan["discounts"])
 
 
@@ -93,6 +93,6 @@ def test_frequently_bought_together(db):
         db.add(OrderItem(restaurant_id=RID, order_id=order.id, menu_item_id=pepsi.id, quantity=1, price=80))
     db.commit()
 
-    pairs = manager_agent.frequently_bought_together(db, burger.id, limit=3)
+    pairs = manager_agent.frequently_bought_together(db, RID, burger.id, limit=3)
     assert pairs and pairs[0]["name"] == "Pepsi"
     assert pairs[0]["times_bought_together"] == 3

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from backend.db.database import get_db
+from backend.core.deps import get_current_restaurant_id
 from backend.db.models import Customer, Order
 
 router = APIRouter()
@@ -21,8 +22,13 @@ def determine_customer_tag(total_orders: int, total_spent: float, last_order_at)
 
 
 @router.get("/customers")
-def get_customers(db: Session = Depends(get_db)):
-    customers = db.query(Customer).order_by(Customer.last_order_at.desc().nullslast()).all()
+def get_customers(
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    customers = db.query(Customer).filter(
+        Customer.restaurant_id == restaurant_id
+    ).order_by(Customer.last_order_at.desc().nullslast()).all()
 
     result = []
     needs_commit = False
@@ -58,14 +64,20 @@ def get_customers(db: Session = Depends(get_db)):
 
 
 @router.get("/customers/{customer_id}")
-def get_customer(customer_id: int, db: Session = Depends(get_db)):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+def get_customer(
+    customer_id: int,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    customer = db.query(Customer).filter(
+        Customer.id == customer_id, Customer.restaurant_id == restaurant_id
+    ).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
     recent_orders = (
         db.query(Order)
-        .filter(Order.customer_id == customer_id)
+        .filter(Order.restaurant_id == restaurant_id, Order.customer_id == customer_id)
         .order_by(Order.created_at.desc())
         .limit(10)
         .all()

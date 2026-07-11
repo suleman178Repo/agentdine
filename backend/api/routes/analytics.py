@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.core.deps import get_current_restaurant_id
 from backend.db.database import get_db
 from backend.agents import manager_agent
 
@@ -45,44 +46,61 @@ def _cached(key: str, builder):
 
 
 @router.get("/summary")
-def get_summary(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db)):
-    return manager_agent.sales_summary(db, days)
+def get_summary(
+    days: int = Query(30, ge=1, le=365),
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    return manager_agent.sales_summary(db, restaurant_id, days)
 
 
 @router.get("/sales-timeseries")
-def get_sales_timeseries(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db)):
-    return {"days": days, "series": manager_agent.sales_timeseries(db, days)}
+def get_sales_timeseries(
+    days: int = Query(30, ge=1, le=365),
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    return {"days": days, "series": manager_agent.sales_timeseries(db, restaurant_id, days)}
 
 
 @router.get("/top-items")
 def get_top_items(
     days: int = Query(30, ge=1, le=365),
     limit: int = Query(10, ge=1, le=50),
+    restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
-    return {"days": days, "items": manager_agent.top_items(db, days, limit)}
+    return {"days": days, "items": manager_agent.top_items(db, restaurant_id, days, limit)}
 
 
 @router.get("/peak-hours")
-def get_peak_hours(days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db)):
-    return {"days": days, "hours": manager_agent.peak_hours(db, days)}
+def get_peak_hours(
+    days: int = Query(30, ge=1, le=365),
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    return {"days": days, "hours": manager_agent.peak_hours(db, restaurant_id, days)}
 
 
 @router.get("/low-stock")
-def get_low_stock(db: Session = Depends(get_db)):
-    return {"alerts": manager_agent.low_stock_alerts(db)}
+def get_low_stock(
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    return {"alerts": manager_agent.low_stock_alerts(db, restaurant_id)}
 
 
 @router.get("/pairings/{menu_item_id}")
 def get_pairings(
     menu_item_id: int,
     limit: int = Query(3, ge=1, le=10),
+    restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
     """Frequently-bought-together items (market basket) for upselling."""
     return {
         "menu_item_id": menu_item_id,
-        "pairings": manager_agent.frequently_bought_together(db, menu_item_id, limit),
+        "pairings": manager_agent.frequently_bought_together(db, restaurant_id, menu_item_id, limit),
     }
 
 
@@ -90,11 +108,12 @@ def get_pairings(
 def get_feedback(
     days: int = Query(30, ge=1, le=365),
     limit: int = Query(20, ge=1, le=100),
+    restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
     return {
-        "summary": manager_agent.feedback_summary(db, days),
-        "recent": manager_agent.recent_feedback(db, limit),
+        "summary": manager_agent.feedback_summary(db, restaurant_id, days),
+        "recent": manager_agent.recent_feedback(db, restaurant_id, limit),
     }
 
 
@@ -102,20 +121,22 @@ def get_feedback(
 def get_forecast(
     menu_item_id: int,
     horizon: int = Query(7, ge=1, le=30),
+    restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
     return _cached(
-        f"forecast:{menu_item_id}:{horizon}",
-        lambda: manager_agent.forecast_item_demand(db, menu_item_id, horizon),
+        f"{restaurant_id}:forecast:{menu_item_id}:{horizon}",
+        lambda: manager_agent.forecast_item_demand(db, restaurant_id, menu_item_id, horizon),
     )
 
 
 @router.get("/prep-brief")
 def get_prep_brief(
     horizon: int = Query(1, ge=1, le=14),
+    restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
     return _cached(
-        f"prep-brief:{horizon}",
-        lambda: manager_agent.daily_prep_brief(db, horizon),
+        f"{restaurant_id}:prep-brief:{horizon}",
+        lambda: manager_agent.daily_prep_brief(db, restaurant_id, horizon),
     )
