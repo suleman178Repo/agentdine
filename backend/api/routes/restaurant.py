@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.core.config import settings
 from backend.db.database import get_db
 from backend.db.models import Restaurant
 from backend.core.deps import get_current_restaurant
@@ -28,6 +29,14 @@ class WhatsAppConnectRequest(BaseModel):
     whatsapp_token: str | None = None  # per-restaurant send token (optional)
 
 
+class EmbeddedSignupRequest(BaseModel):
+    code: str = Field(min_length=5)  # auth code from Meta's Embedded Signup popup
+
+
+class SetupRequest(BaseModel):
+    whatsapp_number: str = Field(min_length=7, max_length=30)  # managed-onboarding fallback
+
+
 def _serialize(r: Restaurant) -> dict:
     return {
         "id": r.id,
@@ -44,6 +53,7 @@ def _serialize(r: Restaurant) -> dict:
         "notification_phone": r.notification_phone,
         "cuisine": r.cuisine,
         "bot_tested_at": r.bot_tested_at.isoformat() if r.bot_tested_at else None,
+        "whatsapp_setup_pending": bool(r.whatsapp_setup_request) and not r.phone_number_id,
     }
 
 
@@ -126,6 +136,87 @@ def onboarding_status(
         "progress_pct": round(100 * completed / len(steps)),
         "is_live": bool(restaurant.phone_number_id) and menu_count > 0,
         "menu_items": menu_count,
+    }
+
+
+@router.get("/whatsapp/es-config")
+def embedded_signup_config(restaurant: Restaurant = Depends(get_current_restaurant)):
+    """What the frontend needs to render Meta's 'Connect WhatsApp' button."""
+    configured = bool(settings.META_APP_ID and settings.META_CONFIG_ID)
+    return {
+        "configured": configured,
+        "app_id": settings.META_APP_ID if configured else None,
+        "config_id": settings.META_CONFIG_ID if configured else None,
+    }
+
+
+@router.post("/whatsapp/embedded-signup")
+def whatsapp_embedded_signup(
+    data: EmbeddedSignupRequest,
+    restaurant: Restaurant = Depends(get_current_restaurant),
+    db: Session = Depends(get_db),
+):
+    """
+    Complete Meta Embedded Signup: the popup gave the frontend an auth `code`;
+    we exchange it, discover the WABA + phone number, subscribe our app to its
+    webhooks, register the number, and connect it to this restaurant.
+    """
+    if not (settings.META_APP_ID and settings.META_APP_SECRET):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Embedded Signup is not configured on this server yet. Use the setup-request option instead.",
+        )
+    from backend.core.embedded_signup import complete_embedded_signup, EmbeddedSignupError
+
+    try:
+        result = complete_embedded_signup(data.code)
+    except EmbeddedSignupError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+
+    taken = db.query(Restaurant).filter(
+        Restaurant.phone_number_id == result["phone_number_id"],
+        Restaurant.id != restaurant.id,
+    ).first()
+    if taken:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This WhatsApp number is already connected to another restaurant.",
+        )
+
+    restaurant.phone_number_id = result["phone_number_id"]
+    restaurant.whatsapp_token = result["access_token"]
+    restaurant.whatsapp_setup_request = None  # ES supersedes any manual request
+    db.commit()
+    logger.info("whatsapp_es_connected restaurant_id=%s phone_number_id=%s",
+                restaurant.id, result["phone_number_id"])
+    return {
+        "status": "connected",
+        "whatsapp_connected": True,
+        "phone_number_id": result["phone_number_id"],
+        "display_phone_number": result["display_phone_number"],
+        "registered": result["registered"],
+    }
+
+
+@router.post("/whatsapp/request-setup")
+def request_whatsapp_setup(
+    data: SetupRequest,
+    restaurant: Restaurant = Depends(get_current_restaurant),
+    db: Session = Depends(get_db),
+):
+    """
+    Managed-onboarding fallback: the owner leaves their WhatsApp number and the
+    platform team connects it white-glove (used until Embedded Signup is
+    approved by Meta, or for owners who prefer hand-holding).
+    """
+    restaurant.whatsapp_setup_request = data.whatsapp_number.strip()
+    db.commit()
+    logger.info("whatsapp_setup_requested restaurant_id=%s number=%s",
+                restaurant.id, restaurant.whatsapp_setup_request)
+    return {
+        "status": "setup_requested",
+        "whatsapp_number": restaurant.whatsapp_setup_request,
+        "message": "We received your request. Your WhatsApp number will be connected within 24 hours.",
     }
 
 

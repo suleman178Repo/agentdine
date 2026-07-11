@@ -16,6 +16,12 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
 
+    # Meta Embedded Signup (one-click WhatsApp onboarding). Set after the
+    # platform Meta App is created + approved; endpoints 503 until then.
+    META_APP_ID: str | None = None
+    META_APP_SECRET: str | None = None
+    META_CONFIG_ID: str | None = None  # Embedded Signup configuration id
+
     class Config:
         env_file = ".env"
 

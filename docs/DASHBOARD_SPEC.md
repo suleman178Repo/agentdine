@@ -402,7 +402,36 @@ Render as a wizard with a progress bar; each step links to its screen. `is_live`
 
 **Step 3 — Test your AI waiter (sandbox)** — `POST /chat/test` with `{ "message": "..." }` (authenticated; no phone needed). Build a small chat UI. The full pipeline runs — real menu, prices, kitchen validation — but **orders are never saved**; confirmations come back with `🧪 (Test mode — order NOT saved)` and `order_saved: {"order_id": null, "sandbox": true}`. First call marks the checklist step done.
 
-**Step 4 — Connect WhatsApp** — `PATCH /restaurant/whatsapp` with `{ "phone_number_id": "...", "whatsapp_token": "..." }`. `GET /restaurant` returns `whatsapp_connected`. Duplicate number → `409`.
+**Step 4 — Connect WhatsApp (three paths, in priority order):**
+
+*a) Embedded Signup (the one-click button — build this UI):*
+1. `GET /restaurant/whatsapp/es-config` → `{ configured, app_id, config_id }`. If `configured: false`, hide the button and show path (b).
+2. Load Meta's JS SDK and launch the popup:
+```html
+<script async defer src="https://connect.facebook.net/en_US/sdk.js"></script>
+<script>
+  window.fbAsyncInit = () => FB.init({ appId: APP_ID, version: "v20.0" });
+  function connectWhatsApp() {
+    FB.login(resp => {
+      const code = resp?.authResponse?.code;
+      if (code) postEmbeddedSignup(code);          // step 3
+    }, {
+      config_id: CONFIG_ID,
+      response_type: "code",
+      override_default_response_type: true,
+      extras: { setup: {} },
+    });
+  }
+</script>
+```
+3. `POST /restaurant/whatsapp/embedded-signup` with `{ "code": "<from popup>" }` →
+   `{ "status": "connected", "phone_number_id": "...", "display_phone_number": "+92 300 ...", "registered": true }`.
+   Errors: `503` = platform not configured yet (show path b), `502` = Meta rejected the exchange (show retry), `409` = number already used by another restaurant.
+
+*b) Managed setup (fallback while ES is pending Meta approval):*
+`POST /restaurant/whatsapp/request-setup` with `{ "whatsapp_number": "+9230012345678" }` → "We'll connect it within 24 hours." `GET /restaurant` then returns `whatsapp_setup_pending: true` — show a yellow *Pending setup* badge until `whatsapp_connected` flips true.
+
+*c) Manual (advanced users):* `PATCH /restaurant/whatsapp` with `{ "phone_number_id", "whatsapp_token" }`. Duplicate number → `409`.
 
 ### Menu & inventory management
 All require auth; all scoped to the caller's restaurant.
