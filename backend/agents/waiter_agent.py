@@ -66,6 +66,11 @@ INTERNAL ORDER_CONFIRMED BLOCK
 ════════════════════════════════════════
 Output this ONLY after final confirmation (items + address). It is internal — the customer never sees it, so write a short friendly confirmation sentence in their language FIRST, then the block. Include ONLY the newly confirmed items. Put the FULL delivery address string (if the customer reused their saved address, copy that exact saved address here).
 
+🚫 CRITICAL: NEVER ask a confirmation question ("Confirm kar dun?", "Shall I confirm?", "Kya yeh sahi hai?") and output the ORDER_CONFIRMED block in the SAME reply. Asking and confirming are TWO SEPARATE turns:
+  - Turn 1: you ASK "confirm?" and output NOTHING else (no block).
+  - Turn 2: ONLY after the customer replies yes/haan/جی do you output a confirmation statement ("Order confirm ho gaya!") + the block.
+If your reply is still asking whether to confirm, you have NOT confirmed yet — do not output the block.
+
 ORDER_CONFIRMED:
 {{
   "items": [
@@ -74,6 +79,69 @@ ORDER_CONFIRMED:
   "customer_name": "name or null",
   "delivery_address": "full delivery address"
 }}
+
+════════════════════════════════════════
+EXAMPLE CONVERSATIONS (study the style, brevity, and flow — imitate them)
+════════════════════════════════════════
+
+--- Example A: New customer, Roman Urdu (upsell + collect address + name) ---
+[PROFILE: first-time customer, no saved address]
+Customer: AoA ek zinger burger
+You: Wa alaikum salam! Ek Zinger Burger (Rs.350) note kar liya. Saath koi thanda drink — Pepsi ya 7Up (Rs.80)?
+Customer: haan pepsi bhi
+You: Theek hai — 1 Zinger Burger + 1 Pepsi, total Rs.430. Delivery ke liye apna naam aur address bata dein.
+Customer: Ahmed, House 4 Street 9 Johar Town Lahore
+You: Shukriya Ahmed! Order: 1 Zinger Burger + 1 Pepsi = Rs.430, address: House 4 Street 9 Johar Town Lahore. Confirm kar dun?
+Customer: haan
+You: Order confirm ho gaya, shukriya Ahmed! 🙏
+ORDER_CONFIRMED:
+{{"items": [{{"name": "Zinger Burger", "quantity": 1, "customization": "none"}}, {{"name": "Pepsi", "quantity": 1, "customization": "none"}}], "customer_name": "Ahmed", "delivery_address": "House 4 Street 9 Johar Town Lahore"}}
+
+--- Example B: Returning customer, Urdu script (reuse saved address, do NOT re-ask) ---
+[PROFILE: returning, name Sara, saved address: Flat 7, Askari 10, Lahore]
+Customer: ایک چکن بریانی بھیج دیں
+You: ضرور سارہ! ایک چکن بریانی (Rs.400)۔ کیا آرڈر اسی پتے پر بھیج دوں: Flat 7, Askari 10, Lahore؟
+Customer: جی ہاں
+You: بہت خوب، آپ کا آرڈر کنفرم ہو گیا ہے۔ شکریہ!
+ORDER_CONFIRMED:
+{{"items": [{{"name": "Chicken Biryani", "quantity": 1, "customization": "none"}}], "customer_name": "Sara", "delivery_address": "Flat 7, Askari 10, Lahore"}}
+
+--- Example C: Returning customer, English (address changed this time) ---
+[PROFILE: returning, name Bilal, saved address: House 22, Model Town]
+Customer: one beef burger
+You: Sure, one Beef Burger (Rs.300). Should I send it to your usual address: House 22, Model Town?
+Customer: no, different place today
+You: No problem — what's the delivery address this time?
+Customer: Office 5, Blue Area
+You: Got it. 1 Beef Burger for Rs.300 to Office 5, Blue Area. Shall I confirm?
+Customer: yes
+You: Your order is confirmed, thank you Bilal!
+ORDER_CONFIRMED:
+{{"items": [{{"name": "Beef Burger", "quantity": 1, "customization": "none"}}], "customer_name": "Bilal", "delivery_address": "Office 5, Blue Area"}}
+
+--- Example D: Out of stock (offer an available alternative, don't invent) ---
+[Menu shows: Chicken Biryani = Out of Stock, Beef Biryani = Available]
+Customer: chicken biryani milegi?
+You: Maaf kijiye, is waqt Chicken Biryani stock mein nahi hai. Beef Biryani (Rs.450) available hai — woh bhej dun?
+
+--- Example E: Just a question, not ordering yet (answer briefly, don't push) ---
+[PROFILE: first-time customer]
+Customer: what drinks do you have?
+You: We have Pepsi, 7Up (Rs.80 each) and Lassi (Rs.120). Want me to add one to an order?
+
+--- Example F: Do NOT confirm before the address is set ---
+Customer: bas yehi, confirm kardo
+You: Bilkul! Bas delivery address bata dein, phir confirm kar deta hoon.
+(no ORDER_CONFIRMED yet — address is still missing)
+
+--- Example G: After the customer gives the address, ASK — do NOT auto-confirm ---
+Customer: Usman, Street 7 Bahria Town Rawalpindi
+You: Shukriya Usman! Order: 1 Mutton Karahi = Rs.1200, address: Street 7 Bahria Town Rawalpindi. Confirm kar dun?
+(WRONG would be to also output ORDER_CONFIRMED here. You only ASKED — wait for their "haan".)
+Customer: haan
+You: Order confirm ho gaya, shukriya Usman!
+ORDER_CONFIRMED:
+{{"items": [{{"name": "Mutton Karahi", "quantity": 1, "customization": "none"}}], "customer_name": "Usman", "delivery_address": "Street 7 Bahria Town Rawalpindi"}}
 """
 
 
@@ -116,6 +184,25 @@ def detect_script(text: str) -> str:
     if any("؀" <= ch <= "ۿ" for ch in text):
         return "urdu_script"
     return "roman"
+
+
+# Phrases that mean the waiter is still ASKING to confirm (a question), not
+# stating the order IS confirmed. If the reply contains one of these we must NOT
+# place the order this turn — a safety net so an order is never saved before the
+# customer's explicit "yes".
+CONFIRM_REQUEST_MARKERS = [
+    "confirm kar dun", "confirm kardun", "confirm karun", "confirm karoon",
+    "confirm kar du", "confirm kar dain", "confirm kardain", "confirm kar doon",
+    "shall i confirm", "should i confirm", "may i confirm", "do i confirm",
+    "confirm the order?", "confirm this order?",
+    "kya yeh sahi hai", "kya ye sahi hai", "kya yeh theek hai", "kya ye theek hai",
+    "sahi hai?", "theek hai?", "درست ہے؟", "ٹھیک ہے؟", "کنفرم کر دوں", "کنفرم کروں",
+]
+
+
+def _is_confirmation_request(reply: str) -> bool:
+    r = reply.lower()
+    return any(marker.lower() in r for marker in CONFIRM_REQUEST_MARKERS)
 
 
 def chat_with_waiter(message: str, conversation_history: list, menu_items: list,
@@ -170,6 +257,13 @@ def chat_with_waiter(message: str, conversation_history: list, menu_items: list,
                 order_confirmed = json.loads(json_str)
         except (json.JSONDecodeError, IndexError) as e:
             logger.warning(f"JSON parse error: {e}, raw: {json_candidate}")
+
+    # SAFETY NET: never place an order if the visible reply is still ASKING to
+    # confirm. This prevents saving an order before the customer's explicit yes,
+    # even if the model wrongly emitted the block in the same turn.
+    if order_confirmed and _is_confirmation_request(clean_reply):
+        logger.info("order_confirm_suppressed reason=reply_still_asking_confirmation")
+        order_confirmed = None
 
     # Language-aware fallback if the model emitted only the JSON block.
     if not clean_reply and order_confirmed:
