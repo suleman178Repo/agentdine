@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from backend.core.config import settings
 from backend.db.database import get_db
-from backend.db.models import MenuItem, Inventory, Order, OrderItem, Customer
+from backend.db.models import MenuItem, Inventory, Order, OrderItem, Customer, Restaurant
 from backend.agents.graph import agent_app
 
 router = APIRouter()
@@ -187,6 +187,8 @@ def extract_meta_messages(payload: dict) -> list[dict]:
             # Ignore delivery/read status updates; we only process customer messages.
             if value.get("statuses"):
                 continue
+            # The business number that RECEIVED this message identifies the tenant.
+            phone_number_id = value.get("metadata", {}).get("phone_number_id")
             for message in value.get("messages", []):
                 if message.get("type") != "text":
                     continue
@@ -197,6 +199,7 @@ def extract_meta_messages(payload: dict) -> list[dict]:
                     extracted.append(
                         {
                             "message_id": message_id,
+                            "phone_number_id": phone_number_id,
                             "customer_phone": f"+{from_number}" if not from_number.startswith("+") else from_number,
                             "message_text": text_body,
                         }
@@ -204,10 +207,24 @@ def extract_meta_messages(payload: dict) -> list[dict]:
     return extracted
 
 
-def send_whatsapp_reply(to_phone: str, reply_text: str) -> None:
-    url = f"https://graph.facebook.com/v20.0/{settings.WHATSAPP_PHONE_NUMBER_ID}/messages"
+def resolve_restaurant(db: Session, phone_number_id: str | None):
+    """Map an incoming WhatsApp number id to its restaurant (tenant)."""
+    if not phone_number_id:
+        return None
+    return db.query(Restaurant).filter(
+        Restaurant.phone_number_id == phone_number_id,
+        Restaurant.is_active == True,  # noqa: E712
+    ).first()
+
+
+def send_whatsapp_reply(to_phone: str, reply_text: str,
+                        phone_number_id: str | None = None, token: str | None = None) -> None:
+    # Send from the restaurant's own number/token; fall back to the platform's.
+    from_number_id = phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID
+    send_token = token or settings.WHATSAPP_TOKEN
+    url = f"https://graph.facebook.com/v20.0/{from_number_id}/messages"
     headers = {
-        "Authorization": f"Bearer {settings.WHATSAPP_TOKEN}",
+        "Authorization": f"Bearer {send_token}",
         "Content-Type": "application/json",
     }
     payload = {
@@ -288,18 +305,37 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
             )
             continue
 
+        # Route this message to the restaurant that owns the receiving number.
+        restaurant = resolve_restaurant(db, message.get("phone_number_id"))
+        if not restaurant:
+            release_event_lock(event_id)
+            logger.warning(
+                "webhook_unrouted request_id=%s event_id=%s phone_number_id=%s reason=no_restaurant",
+                request_id, event_id, message.get("phone_number_id"),
+            )
+            continue
+
         logger.info(
-            "webhook_received request_id=%s event_id=%s phone=%s",
+            "webhook_received request_id=%s event_id=%s restaurant_id=%s phone=%s",
             request_id,
             event_id,
+            restaurant.id,
             message["customer_phone"],
         )
         try:
             chat_result = process_chat_message(
-                ChatMessage(customer_phone=message["customer_phone"], message=message["message_text"]),
+                ChatMessage(
+                    customer_phone=message["customer_phone"],
+                    message=message["message_text"],
+                    restaurant_id=restaurant.id,
+                ),
                 db,
             )
-            send_whatsapp_reply(message["customer_phone"], chat_result["reply"])
+            send_whatsapp_reply(
+                message["customer_phone"], chat_result["reply"],
+                phone_number_id=restaurant.phone_number_id,
+                token=restaurant.whatsapp_token,
+            )
             processed_count += 1
             logger.info(
                 "webhook_processed request_id=%s event_id=%s phone=%s",
