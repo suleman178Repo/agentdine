@@ -224,16 +224,10 @@ def persistence_node(state: AgentState) -> AgentState:
 
         db.commit()
 
-        # Open a feedback window: the customer's next message can be a rating.
-        try:
-            redis_client.set(
-                _feedback_pending_key(restaurant_id, phone), str(order_to_update.id), ex=FEEDBACK_PENDING_TTL_SECONDS
-            )
-        except Exception as exc:
-            logger.warning("feedback_pending_set_failed phone=%s error=%s", phone, str(exc))
-
+        # Feedback is requested AFTER delivery (see PATCH /orders/{id}/status),
+        # not at order confirmation.
         reply_suffix = f" (Updated Order #{order_to_update.id})" if recent_order else f" (Order #{order_to_update.id})"
-        reply = state["reply"] + reply_suffix + survey_invite(state["message"])
+        reply = state["reply"] + reply_suffix
         order_saved = {
             "order_id": order_to_update.id,
             "total_amount": float(kitchen_result["total_amount"]),

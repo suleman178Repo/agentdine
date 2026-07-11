@@ -21,6 +21,9 @@ class Restaurant(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     subscription_status = Column(String(20), default="trial")  # trial | active | suspended
     subscription_plan = Column(String(30), nullable=True)
+    # Loyalty program config: reward after N successful deliveries.
+    loyalty_threshold = Column(Integer, default=5, nullable=False)
+    loyalty_discount_pct = Column(Integer, default=10, nullable=False)
     created_at = Column(TIMESTAMP, server_default=func.now())
 
     users = relationship("User", back_populates="restaurant")
@@ -56,6 +59,11 @@ class Customer(Base):
     first_order_at = Column(TIMESTAMP, nullable=True)
     last_order_at = Column(TIMESTAMP, nullable=True)
     tag = Column(String(20), default="new")
+    # Delivery reliability + loyalty tracking.
+    successful_orders = Column(Integer, default=0, nullable=False)   # delivered orders
+    failed_deliveries = Column(Integer, default=0, nullable=False)   # customer-fault only
+    is_blacklisted = Column(Boolean, default=False, nullable=False)
+    loyalty_reward_pct = Column(Integer, nullable=True)  # pending one-time discount on next order
     created_at = Column(TIMESTAMP, server_default=func.now())
 
     orders = relationship("Order", back_populates="customer")
@@ -103,6 +111,9 @@ class Order(Base):
     total_amount = Column(Numeric(10, 2), default=0)
     order_source = Column(String(20), default="whatsapp")
     delivery_address = Column(Text, nullable=True)  # address captured for this order
+    # Delivery lifecycle: confirmed -> preparing -> out_for_delivery -> delivered/failed
+    failure_reason = Column(String(30), nullable=True)  # set when status = failed
+    delivered_at = Column(TIMESTAMP, nullable=True)
     created_at = Column(TIMESTAMP, server_default=func.now())
 
     customer = relationship("Customer", back_populates="orders")

@@ -1,12 +1,22 @@
-from fastapi import APIRouter, Depends, HTTPException
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from backend.db.database import get_db
 from backend.core.deps import get_current_restaurant_id
-from backend.db.models import Order, OrderItem, MenuItem, Inventory, Customer
+from backend.db.models import Order, OrderItem, MenuItem, Inventory, Customer, Restaurant
 from datetime import datetime
 from backend.db.schemas import OrderCreate, OrderResponse
+from backend.core import order_status as OS
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+class OrderStatusUpdate(BaseModel):
+    status: str
+    failure_reason: str | None = None
 
 
 @router.post("/orders", response_model=OrderResponse)
@@ -158,12 +168,14 @@ def create_order(
 
 @router.get("/orders")
 def get_orders(
+    status: str | None = Query(None, description="Filter by status (e.g. confirmed, preparing, delivered)"),
     restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
-    orders = db.query(Order).filter(
-        Order.restaurant_id == restaurant_id
-    ).order_by(Order.created_at.desc()).all()
+    q = db.query(Order).filter(Order.restaurant_id == restaurant_id)
+    if status:
+        q = q.filter(Order.status == status)
+    orders = q.order_by(Order.created_at.desc()).all()
 
     result = []
     for order in orders:
@@ -174,8 +186,136 @@ def get_orders(
             "total_amount": float(order.total_amount),
             "order_source": order.order_source,
             "delivery_address": order.delivery_address,
+            "failure_reason": order.failure_reason,
+            "delivered_at": order.delivered_at,
             "created_at": order.created_at,
             "items_count": len(order.order_items)
         })
 
     return {"orders": result, "total": len(result)}
+
+
+@router.get("/orders/{order_id}")
+def get_order_detail(
+    order_id: int,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    order = db.query(Order).filter(
+        Order.id == order_id, Order.restaurant_id == restaurant_id
+    ).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return {
+        "id": order.id,
+        "customer_phone": order.customer_phone,
+        "customer_id": order.customer_id,
+        "status": order.status,
+        "total_amount": float(order.total_amount),
+        "order_source": order.order_source,
+        "delivery_address": order.delivery_address,
+        "failure_reason": order.failure_reason,
+        "delivered_at": order.delivered_at,
+        "created_at": order.created_at,
+        "items": [
+            {
+                "id": oi.id,
+                "menu_item_id": oi.menu_item_id,
+                "name": oi.menu_item.name if oi.menu_item else None,
+                "quantity": oi.quantity,
+                "customization": oi.customization,
+                "price": float(oi.price),
+            }
+            for oi in order.order_items
+        ],
+    }
+
+
+@router.patch("/orders/{order_id}/status")
+def update_order_status(
+    order_id: int,
+    data: OrderStatusUpdate,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    order = db.query(Order).filter(
+        Order.id == order_id, Order.restaurant_id == restaurant_id
+    ).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    new_status = data.status
+    if new_status not in OS.ALLOWED_TRANSITIONS:
+        raise HTTPException(status_code=422, detail=f"Unknown status '{new_status}'")
+    if not OS.can_transition(order.status, new_status):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot move order from '{order.status}' to '{new_status}'",
+        )
+
+    customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
+
+    if new_status == OS.FAILED:
+        if data.failure_reason not in OS.FAILURE_REASONS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"failure_reason required, one of: {sorted(OS.FAILURE_REASONS)}",
+            )
+        order.failure_reason = data.failure_reason
+        _handle_failed_delivery(db, customer, data.failure_reason)
+
+    order.status = new_status
+
+    if new_status == OS.DELIVERED:
+        order.delivered_at = datetime.utcnow()
+        _handle_successful_delivery(db, order, customer, restaurant_id)
+
+    db.commit()
+    db.refresh(order)
+    return {
+        "id": order.id,
+        "status": order.status,
+        "failure_reason": order.failure_reason,
+        "delivered_at": order.delivered_at,
+    }
+
+
+def _handle_successful_delivery(db: Session, order: Order, customer: Customer, restaurant_id: int) -> None:
+    """On delivery: count the success, then request feedback over WhatsApp."""
+    if customer:
+        customer.successful_orders = (customer.successful_orders or 0) + 1
+    _request_feedback_on_delivery(db, order, customer, restaurant_id)
+
+
+def _handle_failed_delivery(db: Session, customer: Customer, reason: str) -> None:
+    """Placeholder for D2 (blacklisting). Filled in the next phase."""
+    return
+
+
+def _request_feedback_on_delivery(db: Session, order: Order, customer: Customer, restaurant_id: int) -> None:
+    """Open the feedback window and proactively send the rating request."""
+    # Imported here to avoid a heavy import at module load.
+    from backend.agents.graph import redis_client, _feedback_pending_key, FEEDBACK_PENDING_TTL_SECONDS
+    from backend.agents.feedback_agent import delivery_feedback_message
+    from backend.api.routes.webhook import send_whatsapp_reply
+
+    phone = order.customer_phone
+    try:
+        redis_client.set(
+            _feedback_pending_key(restaurant_id, phone), str(order.id), ex=FEEDBACK_PENDING_TTL_SECONDS
+        )
+    except Exception as exc:
+        logger.warning("feedback_window_open_failed order_id=%s error=%s", order.id, str(exc))
+
+    hint = (customer.name if customer and customer.name else customer.address if customer else "") or ""
+    message = delivery_feedback_message(hint)
+    restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    try:
+        send_whatsapp_reply(
+            phone, message,
+            phone_number_id=restaurant.phone_number_id if restaurant else None,
+            token=restaurant.whatsapp_token if restaurant else None,
+        )
+    except Exception as exc:
+        # In dev / no WhatsApp the window is still open so the customer can rate.
+        logger.warning("delivery_feedback_send_failed order_id=%s error=%s", order.id, str(exc))

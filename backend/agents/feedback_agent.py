@@ -167,3 +167,17 @@ def survey_invite(message: str) -> str:
     if script == "english":
         return " Please rate your order from 1 to 5. ⭐"
     return " Apne order ko 1 se 5 tak rating dein. ⭐"
+
+
+def delivery_feedback_message(hint: str = "") -> str:
+    """
+    Proactive message sent when an order is marked delivered, asking the customer
+    to rate their order + delivery. Language inferred from `hint` (customer name
+    or address); defaults to Roman Urdu.
+    """
+    script = detect_script(hint or "")
+    if script == "urdu_script":
+        return "آپ کا آرڈر ڈیلیور ہو گیا ہے! 🛵 براہ کرم اپنے آرڈر اور ڈیلیوری کو 1 سے 5 تک ریٹنگ دیں۔"
+    if script == "english":
+        return "Your order has been delivered! 🛵 Please rate your order & delivery from 1 to 5. ⭐"
+    return "Aapka order deliver ho gaya hai! 🛵 Apne order aur delivery ko 1 se 5 tak rating dein. ⭐"
