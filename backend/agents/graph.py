@@ -54,6 +54,7 @@ class AgentState(TypedDict):
     kitchen_validation: Optional[dict]
     order_saved: Optional[dict]
     feedback_saved: Optional[dict]
+    sandbox: Optional[bool]  # owner test-drive: run agents but never save an order
     db: Session
 
 def determine_customer_tag(total_orders: int, total_spent: float, last_order_at: datetime | None) -> str:
@@ -137,17 +138,27 @@ def build_customer_context(db: Session, restaurant_id: int, phone: str) -> dict:
     }
 
 
+def build_restaurant_context(db: Session, restaurant_id: int) -> dict:
+    """Restaurant identity for the waiter persona (name + cuisine)."""
+    from backend.db.models import Restaurant
+    r = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    if not r:
+        return {}
+    return {"name": r.name, "cuisine": r.cuisine}
+
+
 def waiter_node(state: AgentState) -> AgentState:
     customer_context = build_customer_context(state["db"], state["restaurant_id"], state["customer_phone"])
+    restaurant_context = build_restaurant_context(state["db"], state["restaurant_id"])
 
     # If we are coming back from a kitchen rejection, we pass the "issue" as the user message
     # so the waiter can explain it.
     if state.get("kitchen_validation") and not state["kitchen_validation"]["approved"]:
         issue_desc = " ".join([i["message"] for i in state["kitchen_validation"]["issues"]])
         instruction = f"INTERNAL SYSTEM NOTIFICATION: The kitchen rejected the order for these reasons: {issue_desc}. Explain this to the customer in their language and suggest the alternatives mentioned."
-        result = chat_with_waiter(instruction, state["history"], state["menu"], customer_context)
+        result = chat_with_waiter(instruction, state["history"], state["menu"], customer_context, restaurant_context)
     else:
-        result = chat_with_waiter(state["message"], state["history"], state["menu"], customer_context)
+        result = chat_with_waiter(state["message"], state["history"], state["menu"], customer_context, restaurant_context)
 
     return {
         **state,
@@ -173,6 +184,14 @@ def persistence_node(state: AgentState) -> AgentState:
     
     if not kitchen_result or not kitchen_result["approved"]:
         return state
+
+    # SANDBOX (owner test-drive): everything up to here ran for real — menu,
+    # kitchen validation, pricing — but nothing is persisted.
+    if state.get("sandbox"):
+        total = float(kitchen_result["total_amount"])
+        reply = state["reply"] + f" 🧪 (Test mode — order NOT saved. Total would be Rs.{total:.0f})"
+        return {**state, "reply": reply,
+                "order_saved": {"order_id": None, "total_amount": total, "sandbox": True}}
 
     # IDEMPOTENCY CHECK
     order_hash = hashlib.md5(json.dumps(state["order_confirmed"], sort_keys=True).encode()).hexdigest()

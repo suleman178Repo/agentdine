@@ -20,6 +20,7 @@ class RestaurantProfileUpdate(BaseModel):
     loyalty_threshold: int | None = Field(default=None, ge=0)      # 0 disables loyalty
     loyalty_discount_pct: int | None = Field(default=None, ge=0, le=100)
     notification_phone: str | None = Field(default=None, max_length=20)  # owner's new-order alert number
+    cuisine: str | None = Field(default=None, max_length=80)  # personalizes the AI waiter
 
 
 class WhatsAppConnectRequest(BaseModel):
@@ -41,6 +42,8 @@ def _serialize(r: Restaurant) -> dict:
         "loyalty_threshold": r.loyalty_threshold,
         "loyalty_discount_pct": r.loyalty_discount_pct,
         "notification_phone": r.notification_phone,
+        "cuisine": r.cuisine,
+        "bot_tested_at": r.bot_tested_at.isoformat() if r.bot_tested_at else None,
     }
 
 
@@ -67,9 +70,63 @@ def update_restaurant(
         restaurant.loyalty_discount_pct = data.loyalty_discount_pct
     if data.notification_phone is not None:
         restaurant.notification_phone = data.notification_phone.strip() or None
+    if data.cuisine is not None:
+        restaurant.cuisine = data.cuisine.strip() or None
     db.commit()
     db.refresh(restaurant)
     return _serialize(restaurant)
+
+
+@router.get("/onboarding")
+def onboarding_status(
+    restaurant: Restaurant = Depends(get_current_restaurant),
+    db: Session = Depends(get_db),
+):
+    """
+    Guided-onboarding checklist. The dashboard renders this as a wizard with a
+    progress bar: profile -> menu -> test the bot -> connect WhatsApp -> live.
+    """
+    from backend.db.models import MenuItem
+    menu_count = db.query(MenuItem).filter(
+        MenuItem.restaurant_id == restaurant.id,
+        MenuItem.is_available == True,  # noqa: E712
+    ).count()
+
+    steps = [
+        {
+            "key": "profile",
+            "title": "Restaurant profile",
+            "done": bool(restaurant.cuisine),
+            "hint": "Set your cuisine so your AI waiter introduces your restaurant correctly.",
+        },
+        {
+            "key": "menu",
+            "title": "Add your menu",
+            "done": menu_count > 0,
+            "hint": "Add items manually or paste your whole menu into the AI importer.",
+        },
+        {
+            "key": "bot_test",
+            "title": "Test your AI waiter",
+            "done": restaurant.bot_tested_at is not None,
+            "hint": "Chat with your own bot in the sandbox before customers do.",
+        },
+        {
+            "key": "whatsapp",
+            "title": "Connect WhatsApp",
+            "done": bool(restaurant.phone_number_id),
+            "hint": "Link your WhatsApp Business number so customers can order.",
+        },
+    ]
+    completed = sum(1 for s in steps if s["done"])
+    return {
+        "steps": steps,
+        "completed": completed,
+        "total": len(steps),
+        "progress_pct": round(100 * completed / len(steps)),
+        "is_live": bool(restaurant.phone_number_id) and menu_count > 0,
+        "menu_items": menu_count,
+    }
 
 
 @router.patch("/whatsapp")

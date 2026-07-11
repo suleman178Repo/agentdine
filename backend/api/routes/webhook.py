@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from backend.core.config import settings
+from backend.core.deps import get_current_restaurant
 from backend.db.database import get_db
 from backend.db.models import MenuItem, Inventory, Order, OrderItem, Customer, Restaurant
 from backend.agents.graph import agent_app
@@ -38,6 +39,7 @@ class ChatMessage(BaseModel):
     customer_phone: str
     message: str
     restaurant_id: int = DEFAULT_RESTAURANT_ID
+    sandbox: bool = False  # internal: owner test-drive, never persists orders
 
 
 def cleanup_processed_events() -> None:
@@ -146,6 +148,7 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
         "restaurant_id": restaurant_id,
         "customer_phone": data.customer_phone,
         "message": data.message,
+        "sandbox": data.sandbox,
         "history": history,
         "menu": menu,
         "db": db,
@@ -365,3 +368,34 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
 @router.post("/chat")
 def chat(data: ChatMessage, db: Session = Depends(get_db)):
     return process_chat_message(data, db)
+
+
+class SandboxMessage(BaseModel):
+    message: str
+
+
+@router.post("/chat/test")
+def chat_test(
+    data: SandboxMessage,
+    restaurant=Depends(get_current_restaurant),
+    db: Session = Depends(get_db),
+):
+    """
+    Owner sandbox: talk to YOUR OWN AI waiter before going live. Runs the full
+    agent pipeline (menu, kitchen validation, pricing, persona) but never saves
+    an order or touches real customers. Also marks the 'bot tested' onboarding step.
+    """
+    sandbox_phone = f"+sandbox-{restaurant.id}"
+    result = process_chat_message(
+        ChatMessage(
+            customer_phone=sandbox_phone,
+            message=data.message,
+            restaurant_id=restaurant.id,
+            sandbox=True,
+        ),
+        db,
+    )
+    if not restaurant.bot_tested_at:
+        restaurant.bot_tested_at = datetime.utcnow()
+        db.commit()
+    return result

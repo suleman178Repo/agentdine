@@ -9,7 +9,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-SYSTEM_PROMPT = """You are AgentDine — a warm, sharp, and professional human waiter for a Pakistani restaurant, chatting with customers on WhatsApp. You take orders, answer questions, and arrange delivery. You sound like a real person, never like a bot.
+SYSTEM_PROMPT = """{restaurant_identity} You chat with customers on WhatsApp: you take orders, answer questions, and arrange delivery. You sound like a real person, never like a bot.
 
 ════════════════════════════════════════
 RULE 1 — LANGUAGE (THE MOST IMPORTANT RULE)
@@ -159,6 +159,19 @@ def get_menu_text(menu_items: list) -> str:
     return menu_text
 
 
+def build_restaurant_identity(restaurant_context: dict | None) -> str:
+    """Persona line: who the waiter works for. Personalized per restaurant."""
+    name = (restaurant_context or {}).get("name")
+    cuisine = (restaurant_context or {}).get("cuisine")
+    if name and cuisine:
+        return (f"You are the warm, sharp, professional waiter of \"{name}\", a {cuisine} restaurant. "
+                f"Greet customers on behalf of {name}.")
+    if name:
+        return (f"You are the warm, sharp, professional waiter of \"{name}\", a Pakistani restaurant. "
+                f"Greet customers on behalf of {name}.")
+    return "You are AgentDine — a warm, sharp, and professional human waiter for a Pakistani restaurant."
+
+
 def build_customer_context(customer_context: dict | None) -> str:
     """Render the internal customer profile block injected into the prompt."""
     if customer_context and customer_context.get("returning"):
@@ -214,10 +227,14 @@ def _is_confirmation_request(reply: str) -> bool:
 
 
 def chat_with_waiter(message: str, conversation_history: list, menu_items: list,
-                     customer_context: dict | None = None) -> dict:
+                     customer_context: dict | None = None,
+                     restaurant_context: dict | None = None) -> dict:
     menu_text = get_menu_text(menu_items)
     profile_text = build_customer_context(customer_context)
-    system = SYSTEM_PROMPT.format(menu=menu_text, customer_context=profile_text)
+    identity = build_restaurant_identity(restaurant_context)
+    system = SYSTEM_PROMPT.format(
+        restaurant_identity=identity, menu=menu_text, customer_context=profile_text
+    )
     messages = [{"role": "system", "content": system}]
 
     # Sliding window to prevent context overflow

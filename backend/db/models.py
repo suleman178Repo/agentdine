@@ -17,6 +17,8 @@ class Restaurant(Base):
     phone_number_id = Column(String(50), unique=True, nullable=True)
     whatsapp_token = Column(Text, nullable=True)  # per-restaurant send token (falls back to platform)
     notification_phone = Column(String(20), nullable=True)  # owner's number for new-order WhatsApp alerts
+    cuisine = Column(String(80), nullable=True)  # e.g. "Pakistani BBQ", "Italian pizza" — personalizes the waiter
+    bot_tested_at = Column(TIMESTAMP, nullable=True)  # onboarding: owner tried the sandbox chat
     timezone = Column(String(50), default="Asia/Karachi")
     currency = Column(String(10), default="PKR")
     is_active = Column(Boolean, default=True, nullable=False)

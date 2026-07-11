@@ -373,10 +373,36 @@ export async function getSummary(days = 30) {
 
 AgentDine is now multi-tenant: an owner signs up, builds their menu, and connects WhatsApp — all self-serve. Build these screens:
 
-### Onboarding flow (after signup)
-1. **Restaurant profile** — `GET /restaurant`, `PATCH /restaurant` (`name`, `timezone`, `currency`).
-2. **Menu setup** — the CRUD below.
-3. **Connect WhatsApp** — `PATCH /restaurant/whatsapp` with `{ "phone_number_id": "...", "whatsapp_token": "..." }`. `GET /restaurant` returns `whatsapp_connected` (bool) — show a checklist step as done once true. Duplicate number → `409`.
+### Onboarding wizard (BUILD THIS AS A GUIDED FLOW) ⭐
+
+**Checklist / progress** — `GET /restaurant/onboarding`
+```json
+{ "steps": [
+    { "key": "profile",  "title": "Restaurant profile",  "done": true,  "hint": "..." },
+    { "key": "menu",     "title": "Add your menu",       "done": true,  "hint": "..." },
+    { "key": "bot_test", "title": "Test your AI waiter", "done": true,  "hint": "..." },
+    { "key": "whatsapp", "title": "Connect WhatsApp",    "done": false, "hint": "..." }
+  ],
+  "completed": 3, "total": 4, "progress_pct": 75, "is_live": false, "menu_items": 7 }
+```
+Render as a wizard with a progress bar; each step links to its screen. `is_live` = menu exists **and** WhatsApp connected → show a green "You're live!" banner.
+
+**Step 1 — Profile** — `GET /restaurant`, `PATCH /restaurant` (`name`, `cuisine`, `timezone`, `currency`, `notification_phone`, loyalty settings). **`cuisine` matters:** it personalizes the AI waiter ("waiter of *Napoli Pizza House*, an Italian pizza restaurant"). The step is `done` once cuisine is set.
+
+**Step 2 — Menu (two ways):**
+- Manual CRUD (below), **or the magic path:**
+- **AI import** — `POST /menu/import` with `{ "text": "<pasted raw menu>", "dry_run": true }` →
+  ```json
+  { "status": "preview", "count": 7, "items": [
+      { "name": "Mutton Chops", "name_urdu": "مٹن چانپ", "price": 950.0,
+        "category": "BBQ", "is_perishable": true }, ... ] }
+  ```
+  Show the preview as an **editable table** (fix names/prices, `price` may be `null` — owner must fill it), then bulk-create the edited rows via `POST /menu/import/confirm` with `{ "items": [ ...MenuItemCreate rows... ] }` (each row may include `initial_stock`, `low_stock_threshold`).
+  Shortcut: `dry_run: false` creates priced items immediately and returns `skipped[]` for unpriced ones. Extraction failure → `502` (show "couldn't read that menu, try cleaner text").
+
+**Step 3 — Test your AI waiter (sandbox)** — `POST /chat/test` with `{ "message": "..." }` (authenticated; no phone needed). Build a small chat UI. The full pipeline runs — real menu, prices, kitchen validation — but **orders are never saved**; confirmations come back with `🧪 (Test mode — order NOT saved)` and `order_saved: {"order_id": null, "sandbox": true}`. First call marks the checklist step done.
+
+**Step 4 — Connect WhatsApp** — `PATCH /restaurant/whatsapp` with `{ "phone_number_id": "...", "whatsapp_token": "..." }`. `GET /restaurant` returns `whatsapp_connected`. Duplicate number → `409`.
 
 ### Menu & inventory management
 All require auth; all scoped to the caller's restaurant.

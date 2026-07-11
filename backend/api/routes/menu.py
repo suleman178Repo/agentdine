@@ -35,6 +35,15 @@ class StockUpdate(BaseModel):
     low_stock_threshold: int | None = Field(default=None, ge=0)
 
 
+class MenuImportRequest(BaseModel):
+    text: str = Field(min_length=10, max_length=20000)
+    dry_run: bool = True  # preview by default; set false to create the items
+
+
+class MenuImportConfirm(BaseModel):
+    items: list[MenuItemCreate]  # (possibly edited) preview rows to create in bulk
+
+
 def _serialize(item: MenuItem, inventory: Inventory | None) -> dict:
     stock = inventory.quantity_available if inventory else 0
     return {
@@ -109,6 +118,72 @@ def create_menu_item(
     db.refresh(item)
     db.refresh(inventory)
     return _serialize(item, inventory)
+
+
+@router.post("/menu/import")
+def import_menu(
+    data: MenuImportRequest,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    """
+    AI menu import: paste raw menu text -> structured items. Default is a
+    preview (dry_run=true) so the owner can fix prices/names before creating.
+    With dry_run=false, priced items are created immediately (unpriced ones are
+    skipped and reported back).
+    """
+    from backend.agents.menu_import import extract_menu_items
+
+    try:
+        extracted = extract_menu_items(data.text)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Menu extraction failed: {exc}")
+
+    if data.dry_run:
+        return {"status": "preview", "items": extracted, "count": len(extracted)}
+
+    created, skipped = [], []
+    for it in extracted:
+        if it["price"] is None:
+            skipped.append({**it, "reason": "no price detected"})
+            continue
+        item = MenuItem(
+            restaurant_id=restaurant_id, name=it["name"], name_urdu=it["name_urdu"],
+            price=it["price"], category=it["category"], is_available=True,
+            is_perishable=it["is_perishable"],
+        )
+        db.add(item)
+        db.flush()
+        db.add(Inventory(restaurant_id=restaurant_id, menu_item_id=item.id,
+                         quantity_available=0, low_stock_threshold=5))
+        created.append(_serialize(item, None))
+    db.commit()
+    return {"status": "imported", "created": created, "skipped": skipped,
+            "created_count": len(created), "skipped_count": len(skipped)}
+
+
+@router.post("/menu/import/confirm", status_code=201)
+def confirm_menu_import(
+    data: MenuImportConfirm,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    """Bulk-create the (owner-edited) preview rows. Same shape as POST /menu, many at once."""
+    created = []
+    for row in data.items:
+        item = MenuItem(
+            restaurant_id=restaurant_id, name=row.name.strip(), name_urdu=row.name_urdu,
+            price=row.price, category=row.category.strip(), is_available=True,
+            is_perishable=row.is_perishable,
+        )
+        db.add(item)
+        db.flush()
+        inv = Inventory(restaurant_id=restaurant_id, menu_item_id=item.id,
+                        quantity_available=row.initial_stock, low_stock_threshold=row.low_stock_threshold)
+        db.add(inv)
+        created.append(_serialize(item, inv))
+    db.commit()
+    return {"status": "imported", "created": created, "created_count": len(created)}
 
 
 @router.patch("/menu/{item_id}")
