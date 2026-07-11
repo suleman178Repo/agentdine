@@ -16,6 +16,7 @@ class Restaurant(Base):
     # WhatsApp: the business phone number id that Meta sends in webhook metadata.
     phone_number_id = Column(String(50), unique=True, nullable=True)
     whatsapp_token = Column(Text, nullable=True)  # per-restaurant send token (falls back to platform)
+    notification_phone = Column(String(20), nullable=True)  # owner's number for new-order WhatsApp alerts
     timezone = Column(String(50), default="Asia/Karachi")
     currency = Column(String(10), default="PKR")
     is_active = Column(Boolean, default=True, nullable=False)

@@ -420,7 +420,41 @@ Customer objects now include `successful_orders`, `failed_deliveries`, `is_black
 - Every `loyalty_threshold` **successful deliveries**, the customer earns a one-time discount (`loyalty_reward_pct`) applied automatically on their **next** order; the waiter congratulates them.
 - **UI:** a loyalty settings panel; show a "🎉 reward available" chip on eligible customers.
 
-## 11. Still to be added
+## 11. Real-time order notifications (BUILT) ⭐
+
+When a new order arrives (WhatsApp or dashboard), the owner should get an **instant** alert — sound + toast + the card appears on the board — with no refresh.
+
+### Live stream — `GET /orders/stream?token=<JWT>` (Server-Sent Events)
+Open it with the browser's `EventSource`. **Note:** EventSource can't send headers, so the JWT goes in the query string (`?token=...`), not the `Authorization` header.
+
+```ts
+const es = new EventSource(`${API}/orders/stream?token=${accessToken}`);
+es.onmessage = (e) => {
+  const event = JSON.parse(e.data);
+  if (event.type === "new_order") {
+    playSound();                 // 🔔
+    toast(`New order #${event.order_id} — Rs.${event.total_amount}`);
+    refreshOrderBoard();         // re-fetch or optimistically insert
+  } else if (event.type === "order_updated") {
+    updateCardOnBoard(event);    // status changed elsewhere
+  }
+};
+es.onerror = () => { /* EventSource auto-reconnects; keep the poll fallback running */ };
+```
+
+Event payload:
+```json
+{ "type": "new_order", "order_id": 1259, "status": "confirmed",
+  "customer_phone": "+92345...", "total_amount": 900.0, "delivery_address": null,
+  "items_count": 1, "created_at": "..." }
+```
+- `type` is `new_order` or `order_updated`. Lines starting with `:` are heartbeats (ignore them — `EventSource` does automatically).
+- **Always keep the 15s poll of `GET /orders?status=confirmed` as a fallback** so nothing is missed if the stream blips. SSE = instant; polling = guaranteed.
+
+### Owner WhatsApp alert (optional, for "dashboard is closed")
+`PATCH /restaurant` with `{ "notification_phone": "+9230011122233" }`. If set **and** WhatsApp is connected, the owner also gets a WhatsApp message on every new order. Surface a "Notification number" field in restaurant settings.
+
+## 12. Still to be added
 
 - **Chat log persistence** — conversations live in Redis with a 30-min TTL; no history endpoint yet. For a "live chat logs" screen I'd persist messages to Postgres first — flag it and I'll build it.
 

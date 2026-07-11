@@ -1,10 +1,15 @@
 import logging
 
+import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from backend.db.database import get_db
+from backend.core.config import settings
 from backend.core.deps import get_current_restaurant_id
+from backend.core.security import decode_access_token
+from backend.core.notifications import order_channel
 from backend.db.models import Order, OrderItem, MenuItem, Inventory, Customer, Restaurant
 from datetime import datetime
 from backend.db.schemas import OrderCreate, OrderResponse
@@ -149,6 +154,12 @@ def create_order(
         db.rollback()
         raise
 
+    try:
+        from backend.core.notifications import announce_new_order
+        announce_new_order(db, restaurant_id, new_order)
+    except Exception as exc:
+        logger.warning("order_notify_failed order_id=%s error=%s", new_order.id, str(exc))
+
     return {
         "id": new_order.id,
         "customer_phone": new_order.customer_phone,
@@ -196,6 +207,51 @@ def get_orders(
         })
 
     return {"orders": result, "total": len(result)}
+
+
+@router.get("/orders/stream")
+async def stream_orders(token: str = Query(..., description="JWT (EventSource can't send headers)")):
+    """
+    Server-Sent Events stream of live order events for the authenticated
+    restaurant. The dashboard opens this with an EventSource; it receives
+    `new_order` and `order_updated` events in real time. Heartbeats every ~15s
+    keep the connection alive through proxies.
+    """
+    payload = decode_access_token(token)
+    if not payload or "restaurant_id" not in payload:
+        raise HTTPException(status_code=401, detail="Invalid or missing token")
+    restaurant_id = int(payload["restaurant_id"])
+    channel = order_channel(restaurant_id)
+
+    async def event_gen():
+        client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        pubsub = client.pubsub()
+        await pubsub.subscribe(channel)
+        try:
+            yield ": connected\n\n"
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=15.0)
+                if message and message.get("type") == "message":
+                    yield f"data: {message['data']}\n\n"
+                else:
+                    yield ": ping\n\n"  # heartbeat
+        finally:
+            for closer in ("aclose", "close"):
+                try:
+                    await getattr(pubsub, closer)()
+                    break
+                except Exception:
+                    pass
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/orders/{order_id}")
@@ -275,6 +331,13 @@ def update_order_status(
 
     db.commit()
     db.refresh(order)
+
+    try:
+        from backend.core.notifications import announce_order_update
+        announce_order_update(restaurant_id, order)
+    except Exception as exc:
+        logger.warning("order_update_notify_failed order_id=%s error=%s", order.id, str(exc))
+
     return {
         "id": order.id,
         "status": order.status,

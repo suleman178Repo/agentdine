@@ -258,6 +258,16 @@ def persistence_node(state: AgentState) -> AgentState:
 
         db.commit()
 
+        # Notify the owner's dashboard (+ WhatsApp) in real time.
+        try:
+            from backend.core.notifications import announce_new_order, announce_order_update
+            if recent_order:
+                announce_order_update(restaurant_id, order_to_update)
+            else:
+                announce_new_order(db, restaurant_id, order_to_update)
+        except Exception as exc:
+            logger.warning("order_notify_failed order_id=%s error=%s", order_to_update.id, str(exc))
+
         # Feedback is requested AFTER delivery (see PATCH /orders/{id}/status),
         # not at order confirmation.
         reply_suffix = f" (Updated Order #{order_to_update.id})" if recent_order else f" (Order #{order_to_update.id})"
