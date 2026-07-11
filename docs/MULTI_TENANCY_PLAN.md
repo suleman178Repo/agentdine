@@ -106,4 +106,4 @@ M1 and M2 are the foundation. M3 is the biggest chunk (scoping everything). M4 a
 
 ---
 
-*Status: plan approved. Executing M1 → M6.*
+*Status: COMPLETE. M1–M6 all shipped and verified. AgentDine is a working multi-tenant SaaS with proven data isolation (see `tests/test_isolation.py`).*
