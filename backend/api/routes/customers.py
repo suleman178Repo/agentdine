@@ -41,6 +41,7 @@ def get_customers(db: Session = Depends(get_db)):
                 "id": customer.id,
                 "phone": customer.phone,
                 "name": customer.name,
+                "address": customer.address,
                 "total_orders": customer.total_orders or 0,
                 "total_spent": float(customer.total_spent or 0),
                 "first_order_at": customer.first_order_at,
@@ -83,6 +84,7 @@ def get_customer(customer_id: int, db: Session = Depends(get_db)):
         "id": customer.id,
         "phone": customer.phone,
         "name": customer.name,
+        "address": customer.address,
         "total_orders": customer.total_orders or 0,
         "total_spent": float(customer.total_spent or 0),
         "first_order_at": customer.first_order_at,
@@ -95,6 +97,7 @@ def get_customer(customer_id: int, db: Session = Depends(get_db)):
                 "status": order.status,
                 "total_amount": float(order.total_amount),
                 "order_source": order.order_source,
+                "delivery_address": order.delivery_address,
                 "created_at": order.created_at,
             }
             for order in recent_orders

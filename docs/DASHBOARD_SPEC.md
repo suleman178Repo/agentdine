@@ -198,20 +198,23 @@ Show a compact widget of the top 3–5 "prepare more" items.
 **List** — `GET /customers`
 ```json
 { "customers": [
-  { "id": 41, "phone": "+923006667778", "name": null, "total_orders": 1, "total_spent": 430.0,
-    "first_order_at": "...", "last_order_at": "...", "tag": "new", "created_at": "..." }
+  { "id": 41, "phone": "+923006667778", "name": "Ali", "address": "House 12 Street 5 DHA Lahore",
+    "total_orders": 1, "total_spent": 430.0, "first_order_at": "...", "last_order_at": "...",
+    "tag": "new", "created_at": "..." }
 ], "total": 41 }
 ```
-- Table: phone, `name` (nullable → show phone), `total_orders`, `total_spent` (Rs), `tag`, last order (relative time).
+- Table: phone, `name` (nullable → show phone), `address` (nullable — last used delivery address), `total_orders`, `total_spent` (Rs), `tag`, last order (relative time).
 - **`tag` enum → colored chip:** `new` (blue), `active` (green), `vip` (gold), `inactive` (grey). Filter/sort by tag.
 
 **Detail** — `GET /customers/{customer_id}`
 ```json
-{ "id": 41, "phone": "...", "name": null, "total_orders": 1, "total_spent": 430.0,
+{ "id": 41, "phone": "...", "name": "Ali", "address": "House 12 Street 5 DHA Lahore",
+  "total_orders": 1, "total_spent": 430.0,
   "first_order_at": "...", "last_order_at": "...", "tag": "new", "created_at": "...",
   "recent_orders": [ { "id": 1252, "status": "confirmed", "total_amount": 430.0,
-    "order_source": "whatsapp", "created_at": "..." } ] }
+    "order_source": "whatsapp", "delivery_address": "House 12 Street 5 DHA Lahore", "created_at": "..." } ] }
 ```
+- `address` is the customer's remembered delivery address (the AI reuses it on repeat orders — "same address as before?"). Nullable.
 - Profile header + `recent_orders` list (last 10). 404 if id not found → show "Customer not found".
 
 ---
@@ -261,10 +264,11 @@ Show a compact widget of the top 3–5 "prepare more" items.
 ```json
 { "orders": [
   { "id": 1252, "customer_phone": "+923006667778", "status": "confirmed",
-    "total_amount": 430.0, "order_source": "whatsapp", "created_at": "...", "items_count": 2 }
+    "total_amount": 430.0, "order_source": "whatsapp", "delivery_address": "House 12 Street 5 DHA Lahore",
+    "created_at": "...", "items_count": 2 }
 ], "total": 1252 }
 ```
-- Reverse-chronological feed (newest first). Columns: id, phone, status, total (Rs), `order_source` (chip: `whatsapp` / `dashboard`), items count, time.
+- Reverse-chronological feed (newest first). Columns: id, phone, status, total (Rs), `order_source` (chip: `whatsapp` / `dashboard`), `delivery_address` (nullable), items count, time.
 - **Refresh:** poll every ~15–30s (SWR `refreshInterval`) so new WhatsApp orders appear. There's no websocket; polling is fine.
 - **Upselling / pairings (optional widget):** `GET /analytics/pairings/{menu_item_id}?limit=3` returns "frequently bought together" for a menu item — nice for a product-detail popover.
   ```json

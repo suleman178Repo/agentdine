@@ -10,6 +10,7 @@ class Customer(Base):
     id = Column(Integer, primary_key=True, index=True)
     phone = Column(String(20), unique=True, nullable=False)
     name = Column(String(100), nullable=True)
+    address = Column(Text, nullable=True)  # last used delivery address, remembered across orders
     total_orders = Column(Integer, default=0)
     total_spent = Column(Numeric(10, 2), default=0)
     first_order_at = Column(TIMESTAMP, nullable=True)
@@ -58,6 +59,7 @@ class Order(Base):
     status = Column(String(20), default="pending")
     total_amount = Column(Numeric(10, 2), default=0)
     order_source = Column(String(20), default="whatsapp")
+    delivery_address = Column(Text, nullable=True)  # address captured for this order
     created_at = Column(TIMESTAMP, server_default=func.now())
 
     customer = relationship("Customer", back_populates="orders")

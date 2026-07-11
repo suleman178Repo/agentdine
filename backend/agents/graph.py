@@ -96,16 +96,31 @@ def feedback_node(state: AgentState) -> AgentState:
     }
 
 
+def build_customer_context(db: Session, phone: str) -> dict:
+    """Load a returning customer's profile so the waiter can reuse their address/name."""
+    customer = db.query(Customer).filter(Customer.phone == phone).first()
+    if not customer:
+        return {"returning": False}
+    return {
+        "returning": True,
+        "name": customer.name,
+        "address": customer.address,
+        "total_orders": customer.total_orders or 0,
+    }
+
+
 def waiter_node(state: AgentState) -> AgentState:
-    # If we are coming back from a kitchen rejection, we pass the "issue" as the user message 
+    customer_context = build_customer_context(state["db"], state["customer_phone"])
+
+    # If we are coming back from a kitchen rejection, we pass the "issue" as the user message
     # so the waiter can explain it.
     if state.get("kitchen_validation") and not state["kitchen_validation"]["approved"]:
         issue_desc = " ".join([i["message"] for i in state["kitchen_validation"]["issues"]])
         instruction = f"INTERNAL SYSTEM NOTIFICATION: The kitchen rejected the order for these reasons: {issue_desc}. Explain this to the customer in their language and suggest the alternatives mentioned."
-        result = chat_with_waiter(instruction, state["history"], state["menu"])
+        result = chat_with_waiter(instruction, state["history"], state["menu"], customer_context)
     else:
-        result = chat_with_waiter(state["message"], state["history"], state["menu"])
-    
+        result = chat_with_waiter(state["message"], state["history"], state["menu"], customer_context)
+
     return {
         **state,
         "reply": result["reply"],
@@ -145,6 +160,15 @@ def persistence_node(state: AgentState) -> AgentState:
             db.add(customer)
             db.flush()
 
+        # Address / name captured by the waiter (fall back to what we already know).
+        confirmed = state["order_confirmed"] or {}
+        delivery_address = confirmed.get("delivery_address") or customer.address
+        confirmed_name = confirmed.get("customer_name")
+        if confirmed_name and str(confirmed_name).strip().lower() not in ("", "null", "none", "unknown"):
+            customer.name = confirmed_name.strip()
+        if delivery_address:
+            customer.address = delivery_address  # remember for next time
+
         recent_order = db.query(Order).filter(
             Order.customer_id == customer.id,
             Order.created_at >= now - timedelta(minutes=APPEND_WINDOW_MINUTES)
@@ -154,6 +178,8 @@ def persistence_node(state: AgentState) -> AgentState:
         if recent_order:
             order_to_update = recent_order
             order_to_update.total_amount = float(order_to_update.total_amount) + float(kitchen_result["total_amount"])
+            if delivery_address and not order_to_update.delivery_address:
+                order_to_update.delivery_address = delivery_address
         else:
             order_to_update = Order(
                 customer_phone=phone,
@@ -161,6 +187,7 @@ def persistence_node(state: AgentState) -> AgentState:
                 status="confirmed",
                 total_amount=kitchen_result["total_amount"],
                 order_source="whatsapp",
+                delivery_address=delivery_address,
             )
             db.add(order_to_update)
             db.flush()

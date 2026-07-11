@@ -155,6 +155,7 @@ def get_orders(db: Session = Depends(get_db)):
             "status": order.status,
             "total_amount": float(order.total_amount),
             "order_source": order.order_source,
+            "delivery_address": order.delivery_address,
             "created_at": order.created_at,
             "items_count": len(order.order_items)
         })
