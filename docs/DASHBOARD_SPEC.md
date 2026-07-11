@@ -369,14 +369,37 @@ export async function getSummary(days = 30) {
 
 ---
 
-## 9. Endpoints still to be added (tell me when you need them)
+## 9. Onboarding & menu management (BUILT)
 
-These aren't built yet because they're write/admin actions — I'll add them when you start those screens. Design the UI; I'll wire the backend:
+AgentDine is now multi-tenant: an owner signs up, builds their menu, and connects WhatsApp — all self-serve. Build these screens:
 
-- **`PATCH /menu/{id}/stock`** — restock / adjust inventory quantity (Inventory page needs this).
-- **`PATCH /menu/{id}`** — toggle `is_available`, edit price/name (menu management).
-- **`GET /orders/{id}`** — single order **with its line items** (list endpoint only gives `items_count`).
-- **Chat log persistence** — conversations currently live in Redis with a 30-min TTL only; there's no "conversation history" endpoint yet. If you want a "live chat logs" screen (the proposal mentions it), I need to persist messages to Postgres first. Flag it and I'll build it.
+### Onboarding flow (after signup)
+1. **Restaurant profile** — `GET /restaurant`, `PATCH /restaurant` (`name`, `timezone`, `currency`).
+2. **Menu setup** — the CRUD below.
+3. **Connect WhatsApp** — `PATCH /restaurant/whatsapp` with `{ "phone_number_id": "...", "whatsapp_token": "..." }`. `GET /restaurant` returns `whatsapp_connected` (bool) — show a checklist step as done once true. Duplicate number → `409`.
+
+### Menu & inventory management
+All require auth; all scoped to the caller's restaurant.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/menu?include_unavailable=true` | — | management view lists archived items too |
+| POST | `/menu` | `{name, price, category, name_urdu?, is_perishable?, initial_stock?, low_stock_threshold?}` | → `201`, returns the item |
+| PATCH | `/menu/{id}` | any of `{name, name_urdu, price, category, is_available, is_perishable}` | partial update |
+| PATCH | `/menu/{id}/stock` | `{quantity_available}` (set) **or** `{delta}` (+/-), `low_stock_threshold?` | restock |
+| DELETE | `/menu/{id}` | — | hard-deletes if no orders; else archives (`is_available=false`) — response `status` is `deleted` or `archived` |
+
+Item shape (returned by create/update/stock):
+```json
+{ "id": 12, "name": "Chicken Tikka", "name_urdu": null, "price": 450.0, "category": "BBQ",
+  "is_available": true, "is_perishable": true, "stock": 30, "low_stock_threshold": 5, "low_stock": false }
+```
+- Editing another restaurant's item → `404` (isolation).
+
+## 10. Still to be added (tell me when you need them)
+
+- **`GET /orders/{id}`** — single order **with its line items** (the list endpoint only gives `items_count`).
+- **Chat log persistence** — conversations live in Redis with a 30-min TTL; no history endpoint yet. For a "live chat logs" screen I need to persist messages to Postgres first — flag it and I'll build it.
 
 ---
 

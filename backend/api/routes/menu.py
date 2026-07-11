@@ -1,40 +1,178 @@
-from fastapi import APIRouter, Depends
+"""Menu & inventory — listing plus owner management (create/update/stock/delete)."""
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+
 from backend.db.database import get_db
 from backend.core.deps import get_current_restaurant_id
-from backend.db.models import MenuItem, Inventory
+from backend.db.models import MenuItem, Inventory, OrderItem
 
 router = APIRouter()
 
 
+class MenuItemCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    price: float = Field(gt=0)
+    category: str = Field(min_length=1, max_length=50)
+    name_urdu: str | None = Field(default=None, max_length=100)
+    is_perishable: bool = False
+    initial_stock: int = Field(default=0, ge=0)
+    low_stock_threshold: int = Field(default=5, ge=0)
+
+
+class MenuItemUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=100)
+    name_urdu: str | None = Field(default=None, max_length=100)
+    price: float | None = Field(default=None, gt=0)
+    category: str | None = Field(default=None, max_length=50)
+    is_available: bool | None = None
+    is_perishable: bool | None = None
+
+
+class StockUpdate(BaseModel):
+    quantity_available: int | None = Field(default=None, ge=0)  # absolute set
+    delta: int | None = None                                    # or relative change
+    low_stock_threshold: int | None = Field(default=None, ge=0)
+
+
+def _serialize(item: MenuItem, inventory: Inventory | None) -> dict:
+    stock = inventory.quantity_available if inventory else 0
+    return {
+        "id": item.id,
+        "name": item.name,
+        "name_urdu": item.name_urdu,
+        "price": float(item.price),
+        "category": item.category,
+        "is_available": item.is_available,
+        "is_perishable": item.is_perishable,
+        "stock": stock,
+        "low_stock_threshold": inventory.low_stock_threshold if inventory else None,
+        "low_stock": stock <= inventory.low_stock_threshold if inventory else True,
+    }
+
+
+def _get_owned_item(db: Session, restaurant_id: int, item_id: int) -> MenuItem:
+    item = db.query(MenuItem).filter(
+        MenuItem.id == item_id, MenuItem.restaurant_id == restaurant_id
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Menu item not found")
+    return item
+
+
+def _inventory_for(db: Session, restaurant_id: int, item_id: int) -> Inventory | None:
+    return db.query(Inventory).filter(
+        Inventory.restaurant_id == restaurant_id, Inventory.menu_item_id == item_id
+    ).first()
+
+
 @router.get("/menu")
 def get_menu(
+    include_unavailable: bool = Query(False, description="Include archived/unavailable items (for management)"),
     restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
-    items = db.query(MenuItem).filter(
-        MenuItem.restaurant_id == restaurant_id,
-        MenuItem.is_available == True,
-    ).all()
+    q = db.query(MenuItem).filter(MenuItem.restaurant_id == restaurant_id)
+    if not include_unavailable:
+        q = q.filter(MenuItem.is_available == True)  # noqa: E712
+    items = q.order_by(MenuItem.category, MenuItem.name).all()
 
-    menu = []
-    for item in items:
-        inventory = db.query(Inventory).filter(
-            Inventory.restaurant_id == restaurant_id,
-            Inventory.menu_item_id == item.id
-        ).first()
-
-        stock = inventory.quantity_available if inventory else 0
-
-        menu.append({
-            "id": item.id,
-            "name": item.name,
-            "name_urdu": item.name_urdu,
-            "price": float(item.price),
-            "category": item.category,
-            "is_available": item.is_available,
-            "stock": stock,
-            "low_stock": stock <= inventory.low_stock_threshold if inventory else True
-        })
-
+    menu = [_serialize(item, _inventory_for(db, restaurant_id, item.id)) for item in items]
     return {"menu": menu, "total_items": len(menu)}
+
+
+@router.post("/menu", status_code=201)
+def create_menu_item(
+    data: MenuItemCreate,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    item = MenuItem(
+        restaurant_id=restaurant_id,
+        name=data.name.strip(),
+        name_urdu=data.name_urdu,
+        price=data.price,
+        category=data.category.strip(),
+        is_available=True,
+        is_perishable=data.is_perishable,
+    )
+    db.add(item)
+    db.flush()
+    inventory = Inventory(
+        restaurant_id=restaurant_id,
+        menu_item_id=item.id,
+        quantity_available=data.initial_stock,
+        low_stock_threshold=data.low_stock_threshold,
+    )
+    db.add(inventory)
+    db.commit()
+    db.refresh(item)
+    db.refresh(inventory)
+    return _serialize(item, inventory)
+
+
+@router.patch("/menu/{item_id}")
+def update_menu_item(
+    item_id: int,
+    data: MenuItemUpdate,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    item = _get_owned_item(db, restaurant_id, item_id)
+    for field in ("name", "name_urdu", "price", "category", "is_available", "is_perishable"):
+        value = getattr(data, field)
+        if value is not None:
+            setattr(item, field, value.strip() if isinstance(value, str) else value)
+    db.commit()
+    db.refresh(item)
+    return _serialize(item, _inventory_for(db, restaurant_id, item_id))
+
+
+@router.patch("/menu/{item_id}/stock")
+def update_stock(
+    item_id: int,
+    data: StockUpdate,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    _get_owned_item(db, restaurant_id, item_id)
+    inventory = _inventory_for(db, restaurant_id, item_id)
+    if not inventory:
+        inventory = Inventory(restaurant_id=restaurant_id, menu_item_id=item_id, quantity_available=0)
+        db.add(inventory)
+        db.flush()
+
+    if data.quantity_available is not None:
+        inventory.quantity_available = data.quantity_available
+    elif data.delta is not None:
+        inventory.quantity_available = max(0, inventory.quantity_available + data.delta)
+    if data.low_stock_threshold is not None:
+        inventory.low_stock_threshold = data.low_stock_threshold
+
+    db.commit()
+    db.refresh(inventory)
+    item = _get_owned_item(db, restaurant_id, item_id)
+    return _serialize(item, inventory)
+
+
+@router.delete("/menu/{item_id}")
+def delete_menu_item(
+    item_id: int,
+    restaurant_id: int = Depends(get_current_restaurant_id),
+    db: Session = Depends(get_db),
+):
+    item = _get_owned_item(db, restaurant_id, item_id)
+    # Items with order history can't be hard-deleted (referential integrity);
+    # archive them instead so historical orders stay intact.
+    has_orders = db.query(OrderItem).filter(OrderItem.menu_item_id == item_id).first() is not None
+    if has_orders:
+        item.is_available = False
+        db.commit()
+        return {"status": "archived", "reason": "item has order history; marked unavailable"}
+
+    inventory = _inventory_for(db, restaurant_id, item_id)
+    if inventory:
+        db.delete(inventory)
+    db.delete(item)
+    db.commit()
+    return {"status": "deleted"}
