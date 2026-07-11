@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     APP_PORT: int = 8000
 
+    # Auth (JWT). Override JWT_SECRET_KEY in production via env.
+    JWT_SECRET_KEY: str = "dev-insecure-change-me-in-production"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
+
     class Config:
         env_file = ".env"
 

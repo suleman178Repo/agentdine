@@ -3,7 +3,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.db.database import engine, Base
-from backend.api.routes import menu, orders, webhook, customers, analytics, promotions
+from backend.api.routes import menu, orders, webhook, customers, analytics, promotions, auth
 
 # Configure logging
 logging.basicConfig(
@@ -38,6 +38,7 @@ app.include_router(menu.router, tags=["Menu"])
 app.include_router(orders.router, tags=["Orders"])
 app.include_router(webhook.router, tags=["Chat"])
 app.include_router(customers.router, tags=["Customers"])
+app.include_router(auth.router)
 app.include_router(analytics.router)
 app.include_router(promotions.router)
 

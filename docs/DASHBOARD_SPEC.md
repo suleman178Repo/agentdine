@@ -8,6 +8,38 @@ This is your complete build reference. Every widget you need is backed by a real
 
 ---
 
+## 0. Authentication (do this first)
+
+AgentDine is multi-tenant: each restaurant only ever sees its own data. Every dashboard request must carry a JWT.
+
+**Sign up** (self-serve) — `POST /auth/signup`
+```json
+// request
+{ "email": "owner@restaurant.pk", "password": "min 6 chars", "restaurant_name": "Karachi Biryani House" }
+// response 201
+{ "access_token": "eyJ...", "token_type": "bearer", "restaurant_id": 2,
+  "restaurant_name": "Karachi Biryani House", "email": "owner@restaurant.pk" }
+```
+
+**Log in** — `POST /auth/login` → same response shape.
+```json
+{ "email": "owner@restaurant.pk", "password": "..." }
+```
+- Wrong credentials → `401`. Duplicate email on signup → `409`. Invalid email → `422`.
+
+**Current account** — `GET /auth/me` (send the token) → `{ user, restaurant }`.
+
+**Using the token:** store `access_token` client-side (e.g. httpOnly cookie or memory) and send it on **every** API call:
+```
+Authorization: Bearer <access_token>
+```
+- Missing token → `403`. Invalid/expired token → `401`. Tokens expire after 7 days — on `401`, redirect to login.
+- All the data endpoints below are (being) scoped to the token's restaurant, so you never pass `restaurant_id` yourself — it comes from the token.
+
+**Suggested pages:** Signup, Login. On load, if no valid token → Login. Keep the token in an auth context/provider and attach it via a fetch wrapper.
+
+---
+
 ## 1. How to run the backend (so you can develop against real data)
 
 ```bash
@@ -31,7 +63,7 @@ Open **http://localhost:8000/docs** — interactive Swagger UI listing every end
 | Thing | Value |
 |---|---|
 | **Base URL** | `http://localhost:8000` (configurable; may be `:8010` on some machines) |
-| **Auth** | None yet (add a token later; don't design a login flow around it for now) |
+| **Auth** | JWT. Sign up / log in, then send `Authorization: Bearer <token>` on every request. See §0. |
 | **CORS** | Enabled for `http://localhost:3000` and `:127.0.0.1:3000`. Set `DASHBOARD_ORIGINS` env (CSV) to add more. |
 | **Content type** | `application/json` for all requests/responses |
 | **Timestamps** | ISO-8601 **UTC**, e.g. `2026-07-11T10:38:00.008696`. Format to local time in the UI. |
