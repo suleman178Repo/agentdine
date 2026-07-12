@@ -18,8 +18,10 @@ AgentDine is multi-tenant: each restaurant only ever sees its own data. Every da
 { "email": "owner@restaurant.pk", "password": "min 6 chars", "restaurant_name": "Karachi Biryani House" }
 // response 201
 { "access_token": "eyJ...", "token_type": "bearer", "restaurant_id": 2,
-  "restaurant_name": "Karachi Biryani House", "email": "owner@restaurant.pk" }
+  "restaurant_name": "Karachi Biryani House", "email": "owner@restaurant.pk",
+  "role": "owner" }
 ```
+**Routing by role:** after login check `role`. `"owner"`/`"staff"` → the restaurant dashboard (this spec). `"platform_admin"` (`restaurant_id` will be `null`) → the **founder admin panel** (see `docs/ADMIN_PANEL_SPEC.md`). Admin accounts never come from signup.
 
 **Log in** — `POST /auth/login` → same response shape.
 ```json
@@ -330,6 +332,18 @@ Show a compact widget of the top 3–5 "prepare more" items.
 | GET | `/analytics/feedback` | `days,limit` | `{summary, recent[]}` |
 | GET | `/promotions/eod-discounts` | — | discount plan + message |
 | POST | `/promotions/eod-broadcast` | body | dry-run preview or send result |
+| POST | `/auth/signup` `/auth/login` | body | JWT + role (§0) |
+| GET | `/auth/me` | — | user + restaurant |
+| GET/PATCH | `/restaurant` | body | profile incl. cuisine, loyalty, notification_phone (§9) |
+| GET | `/restaurant/onboarding` | — | wizard checklist + progress (§9) |
+| POST | `/menu` · PATCH `/menu/{id}` · PATCH `/menu/{id}/stock` · DELETE `/menu/{id}` | body | menu management (§9) |
+| POST | `/menu/import` (+`/confirm`) | body | AI menu import preview/create (§9) |
+| POST | `/chat/test` | body | sandbox chat with own bot (§9) |
+| GET | `/restaurant/whatsapp/es-config` · POST `.../embedded-signup` · POST `.../request-setup` · PATCH `/restaurant/whatsapp` | body | WhatsApp connect paths (§9 step 4) |
+| GET | `/orders/{id}` | — | order detail + items (§10) |
+| PATCH | `/orders/{id}/status` | body | lifecycle transitions (§10) |
+| POST/DELETE | `/customers/{id}/blacklist` | — | blacklist override (§10) |
+| GET | `/orders/stream` | `token` | SSE live order events (§11) |
 
 ---
 
