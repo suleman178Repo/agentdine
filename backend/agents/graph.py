@@ -278,10 +278,13 @@ def persistence_node(state: AgentState) -> AgentState:
             ))
             # Row-lock the inventory so two simultaneous orders can't both take
             # the last unit; floor at 0 (a rare oversell is logged, not negative).
+            # populate_existing() is ESSENTIAL: this row was already loaded into
+            # the session while building the menu, and without it the lock would
+            # return the STALE cached quantity -> lost updates under concurrency.
             inv = db.query(Inventory).filter(
                 Inventory.restaurant_id == restaurant_id,
                 Inventory.menu_item_id == item["menu_item_id"]
-            ).with_for_update().first()
+            ).with_for_update().populate_existing().first()
             if inv:
                 if inv.quantity_available < item["quantity"]:
                     logger.warning("oversell_detected restaurant_id=%s item=%s available=%s ordered=%s",
