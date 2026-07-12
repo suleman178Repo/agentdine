@@ -1,0 +1,11 @@
+# Caddy — automatic HTTPS for the AgentDine API.
+# DOMAIN comes from .env via docker-compose (e.g. api.agentdine.pk).
+{$DOMAIN} {
+	encode gzip
+
+	reverse_proxy api:8000 {
+		# Never buffer streaming responses — required for the SSE order
+		# notifications (/orders/stream) to arrive in real time.
+		flush_interval -1
+	}
+}

@@ -12,6 +12,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+from backend.core.config import validate_production_settings
+
+_problems = validate_production_settings()
+if _problems:
+    raise RuntimeError(
+        "Refusing to start in production with insecure settings:\n  - " + "\n  - ".join(_problems)
+    )
+
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(

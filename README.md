@@ -138,6 +138,19 @@ Full field-by-field reference for the dashboard is in [`docs/DASHBOARD_SPEC.md`]
 
 ---
 
+## Production deployment
+
+The full stack (API + Postgres + Redis + automatic HTTPS via Caddy) ships as
+`docker-compose.prod.yml` with a one-command deploy:
+
+```bash
+cp .env.prod.example .env   # fill in real secrets
+./deploy/deploy.sh          # build, migrate, start, health-check
+```
+
+Step-by-step VPS runbook: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+Platform admin accounts: `python -m backend.create_admin <email> <password>`.
+
 ## Testing
 
 ```bash
