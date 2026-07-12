@@ -42,8 +42,9 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String(150), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
-    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False)
-    role = Column(String(20), default="owner")  # owner | staff
+    # NULL for platform_admin accounts (founders) — they belong to no restaurant.
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=True)
+    role = Column(String(20), default="owner")  # owner | staff | platform_admin
     created_at = Column(TIMESTAMP, server_default=func.now())
 
     restaurant = relationship("Restaurant", back_populates="users")

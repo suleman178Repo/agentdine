@@ -42,3 +42,10 @@ def get_current_restaurant(
 def get_current_restaurant_id(restaurant: Restaurant = Depends(get_current_restaurant)) -> int:
     """Convenience dependency for routes that only need the tenant id for scoping."""
     return restaurant.id
+
+
+def get_platform_admin(user: User = Depends(get_current_user)) -> User:
+    """Founders only: gate for the /admin platform panel."""
+    if user.role != "platform_admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Platform admin access required")
+    return user

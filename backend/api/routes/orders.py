@@ -218,7 +218,7 @@ async def stream_orders(token: str = Query(..., description="JWT (EventSource ca
     keep the connection alive through proxies.
     """
     payload = decode_access_token(token)
-    if not payload or "restaurant_id" not in payload:
+    if not payload or not payload.get("restaurant_id"):
         raise HTTPException(status_code=401, detail="Invalid or missing token")
     restaurant_id = int(payload["restaurant_id"])
     channel = order_channel(restaurant_id)

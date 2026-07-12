@@ -29,9 +29,10 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    restaurant_id: int
+    restaurant_id: int | None  # None for platform_admin accounts
     restaurant_name: str
     email: str
+    role: str = "owner"
 
 
 def _slugify(name: str) -> str:
@@ -79,7 +80,7 @@ def signup(data: SignupRequest, db: Session = Depends(get_db)):
     logger.info("signup restaurant_id=%s email=%s", restaurant.id, email)
     return TokenResponse(
         access_token=token, restaurant_id=restaurant.id,
-        restaurant_name=restaurant.name, email=user.email,
+        restaurant_name=restaurant.name, email=user.email, role=user.role,
     )
 
 
@@ -90,11 +91,11 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
-    restaurant = db.query(Restaurant).filter(Restaurant.id == user.restaurant_id).first()
+    restaurant = db.query(Restaurant).filter(Restaurant.id == user.restaurant_id).first() if user.restaurant_id else None
     token = create_access_token(user_id=user.id, restaurant_id=user.restaurant_id, email=user.email)
     return TokenResponse(
         access_token=token, restaurant_id=user.restaurant_id,
-        restaurant_name=restaurant.name if restaurant else "", email=user.email,
+        restaurant_name=restaurant.name if restaurant else "", email=user.email, role=user.role,
     )
 
 
