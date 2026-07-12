@@ -162,9 +162,34 @@ def process_chat_message(data: ChatMessage, db: Session) -> dict:
     try:
         # 4. Invoke LangGraph Orchestrator
         final_state = agent_app.invoke(initial_state)
-        
+
         # 5. Save updated history back to Redis
         save_conversation_history(restaurant_id, data.customer_phone, final_state["history"])
+
+        # 5b. Persist the exchange so the owner can read conversations from the
+        # dashboard (sandbox test-drives are not customer conversations).
+        if not data.sandbox:
+            try:
+                from backend.db.models import ChatLog
+                db.add(ChatLog(restaurant_id=restaurant_id, customer_phone=data.customer_phone,
+                               direction="in", content=data.message))
+                if final_state["reply"]:
+                    db.add(ChatLog(restaurant_id=restaurant_id, customer_phone=data.customer_phone,
+                                   direction="out", content=final_state["reply"]))
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                logger.warning("chat_log_persist_failed phone=%s error=%s", data.customer_phone, str(exc))
+            try:
+                from backend.core.notifications import publish_order_event
+                publish_order_event(restaurant_id, {
+                    "type": "chat_message",
+                    "customer_phone": data.customer_phone,
+                    "message": data.message,
+                    "reply": final_state["reply"],
+                })
+            except Exception:
+                pass
 
         return {
             "reply": final_state["reply"],

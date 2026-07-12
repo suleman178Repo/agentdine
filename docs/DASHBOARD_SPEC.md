@@ -92,6 +92,7 @@ Seven areas. Build them as routes/tabs:
 5. **Customers** — customer list with tags, customer detail
 6. **Promotions** — end-of-day discount plan + broadcast
 7. **Live Orders** — recent orders feed
+8. **Conversations** — read every chat the AI waiter has with customers
 
 Each section below maps to endpoints.
 
@@ -242,6 +243,7 @@ Show a compact widget of the top 3–5 "prepare more" items.
 ], "total": 41 }
 ```
 - Table: phone, `name` (nullable → show phone), `address` (nullable — last used delivery address), `total_orders`, `total_spent` (Rs), `tag`, last order (relative time).
+- **Sorting:** `?sort=recent` (default) | `?sort=orders` (most orders — "top customers") | `?sort=spent` (biggest spenders). Add a sort dropdown; also show `is_blacklisted` badge + `failed_deliveries` strikes.
 - **`tag` enum → colored chip:** `new` (blue), `active` (green), `vip` (gold), `inactive` (grey). Filter/sort by tag.
 
 **Detail** — `GET /customers/{customer_id}`
@@ -259,7 +261,9 @@ Show a compact widget of the top 3–5 "prepare more" items.
 
 ### 4.6 Promotions page
 
-**Discount plan** — `GET /promotions/eod-discounts`
+**Owner controls (settings panel):** `PATCH /restaurant` with `eod_discounts_enabled` (on/off toggle) and `eod_max_discount_pct` (0–100 cap slider). When disabled, the plan returns `enabled: false` with zero items — show "End-of-day discounts are turned off" + a link to settings.
+
+**Discount plan** — `GET /promotions/eod-discounts` (response now includes `enabled`)
 ```json
 {
   "generated_at": "...", "item_count": 8,
@@ -522,13 +526,35 @@ Event payload:
   "customer_phone": "+92345...", "total_amount": 900.0, "delivery_address": null,
   "items_count": 1, "created_at": "..." }
 ```
-- `type` is `new_order`, `order_updated`, or **`feedback_alert`** (an unhappy customer: `{type, feedback_id, order_id, customer_phone, rating, sentiment, comment}` — show a red toast "⚠️ Unhappy customer" linking to the feedback page; the owner should call them). Lines starting with `:` are heartbeats (ignore them — `EventSource` does automatically).
+- `type` is `new_order`, `order_updated`, **`chat_message`** (a live WhatsApp exchange: `{type, customer_phone, message, reply}` — append to the open Conversations view in real time), or **`feedback_alert`** (an unhappy customer: `{type, feedback_id, order_id, customer_phone, rating, sentiment, comment}` — show a red toast "⚠️ Unhappy customer" linking to the feedback page; the owner should call them). Lines starting with `:` are heartbeats (ignore them — `EventSource` does automatically).
 - **Always keep the 15s poll of `GET /orders?status=confirmed` as a fallback** so nothing is missed if the stream blips. SSE = instant; polling = guaranteed.
 
 ### Owner WhatsApp alert (optional, for "dashboard is closed")
 `PATCH /restaurant` with `{ "notification_phone": "+9230011122233" }`. If set **and** WhatsApp is connected, the owner also gets a WhatsApp message on every new order. Surface a "Notification number" field in restaurant settings.
 
-## 12. Still to be added
+## 12. Conversations page (BUILT) ⭐
+
+The owner reads everything their AI waiter says. Chats are persisted forever (Redis is only the AI's 30-min working memory).
+
+**Inbox** — `GET /conversations?limit=50&offset=0`
+```json
+{ "conversations": [
+  { "customer_phone": "+92321...", "customer_name": "Bilal", "message_count": 12,
+    "last_message_at": "...", "last_message": "Order confirm ho gaya...", "last_direction": "out" }
+], "total": 3, "limit": 50, "offset": 0 }
+```
+WhatsApp-style list: name/phone, last line preview, relative time. Sorted by most recent.
+
+**Transcript** — `GET /conversations/{phone}` (URL-encode the `+` → `/conversations/%2B92321...`)
+```json
+{ "customer_phone": "+92321...", "customer_name": "Bilal",
+  "messages": [ { "id": 1, "direction": "in", "content": "salam", "created_at": "..." },
+                { "id": 2, "direction": "out", "content": "Wa alaikum salam!", "created_at": "..." } ],
+  "total": 12, "limit": 200, "offset": 0 }
+```
+Render as chat bubbles: `direction: "in"` = customer (left), `"out"` = AI waiter (right). Paginated, chronological. Live updates: append `chat_message` SSE events (§11) when the open conversation matches. Unknown phone → `404`. Note: transcripts can contain Urdu script — RTL-friendly bubbles.
+
+## 13. Still to be added
 
 - **Chat log persistence** — conversations live in Redis with a 30-min TTL; no history endpoint yet. For a "live chat logs" screen I'd persist messages to Postgres first — flag it and I'll build it.
 

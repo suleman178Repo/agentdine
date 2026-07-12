@@ -20,6 +20,8 @@ class RestaurantProfileUpdate(BaseModel):
     currency: str | None = Field(default=None, max_length=10)
     loyalty_threshold: int | None = Field(default=None, ge=0)      # 0 disables loyalty
     loyalty_discount_pct: int | None = Field(default=None, ge=0, le=100)
+    eod_discounts_enabled: bool | None = None                        # end-of-day clearance on/off
+    eod_max_discount_pct: int | None = Field(default=None, ge=0, le=100)  # cap the deepest tier
     notification_phone: str | None = Field(default=None, max_length=20)  # owner's new-order alert number
     cuisine: str | None = Field(default=None, max_length=80)  # personalizes the AI waiter
 
@@ -50,6 +52,8 @@ def _serialize(r: Restaurant) -> dict:
         "subscription_plan": r.subscription_plan,
         "loyalty_threshold": r.loyalty_threshold,
         "loyalty_discount_pct": r.loyalty_discount_pct,
+        "eod_discounts_enabled": r.eod_discounts_enabled,
+        "eod_max_discount_pct": r.eod_max_discount_pct,
         "notification_phone": r.notification_phone,
         "cuisine": r.cuisine,
         "bot_tested_at": r.bot_tested_at.isoformat() if r.bot_tested_at else None,
@@ -78,6 +82,10 @@ def update_restaurant(
         restaurant.loyalty_threshold = data.loyalty_threshold
     if data.loyalty_discount_pct is not None:
         restaurant.loyalty_discount_pct = data.loyalty_discount_pct
+    if data.eod_discounts_enabled is not None:
+        restaurant.eod_discounts_enabled = data.eod_discounts_enabled
+    if data.eod_max_discount_pct is not None:
+        restaurant.eod_max_discount_pct = data.eod_max_discount_pct
     if data.notification_phone is not None:
         restaurant.notification_phone = data.notification_phone.strip() or None
     if data.cuisine is not None:

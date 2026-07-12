@@ -30,6 +30,9 @@ class Restaurant(Base):
     # Loyalty program config: reward after N successful deliveries.
     loyalty_threshold = Column(Integer, default=5, nullable=False)
     loyalty_discount_pct = Column(Integer, default=10, nullable=False)
+    # End-of-day clearance discounts: owner can switch off or cap the depth.
+    eod_discounts_enabled = Column(Boolean, default=True, nullable=False)
+    eod_max_discount_pct = Column(Integer, default=30, nullable=False)
     created_at = Column(TIMESTAMP, server_default=func.now())
 
     users = relationship("User", back_populates="restaurant")
@@ -140,6 +143,20 @@ class OrderItem(Base):
 
     order = relationship("Order", back_populates="order_items")
     menu_item = relationship("MenuItem", back_populates="order_items")
+
+
+class ChatLog(Base):
+    """Every WhatsApp exchange the waiter has, persisted so the owner can read
+    their customers' conversations from the dashboard (Redis history is only a
+    30-minute working memory for the LLM)."""
+    __tablename__ = "chat_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    customer_phone = Column(String(20), nullable=False, index=True)
+    direction = Column(String(3), nullable=False)  # "in" (customer) | "out" (AI waiter)
+    content = Column(Text, nullable=False)
+    created_at = Column(TIMESTAMP, server_default=func.now(), index=True)
 
 
 class Feedback(Base):

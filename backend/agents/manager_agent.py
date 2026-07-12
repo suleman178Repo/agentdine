@@ -265,7 +265,21 @@ def eod_discount_plan(db: Session, restaurant_id: int, days: int = 30) -> dict:
     """
     Recommend end-of-day clearance discounts on perishable items that are
     overstocked relative to how fast they sell. Shelf-stable drinks are excluded.
+    Owner controls: can disable entirely or cap the maximum discount depth.
     """
+    restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    enabled = restaurant.eod_discounts_enabled if restaurant else True
+    max_pct = restaurant.eod_max_discount_pct if restaurant else 30
+
+    if not enabled or max_pct <= 0:
+        return {
+            "generated_at": datetime.utcnow().isoformat(),
+            "enabled": False,
+            "item_count": 0,
+            "discounts": [],
+            "broadcast_message": None,
+        }
+
     items = db.query(MenuItem, Inventory).join(
         Inventory, Inventory.menu_item_id == MenuItem.id
     ).filter(
@@ -285,7 +299,7 @@ def eod_discount_plan(db: Session, restaurant_id: int, days: int = 30) -> dict:
         discount_pct = 0
         for threshold, pct in DISCOUNT_TIERS:
             if days_cover >= threshold:
-                discount_pct = pct
+                discount_pct = min(pct, max_pct)  # owner's cap always wins
                 break
         if discount_pct == 0:
             continue
@@ -307,6 +321,7 @@ def eod_discount_plan(db: Session, restaurant_id: int, days: int = 30) -> dict:
     discounts.sort(key=lambda d: d["discount_pct"], reverse=True)
     return {
         "generated_at": datetime.utcnow().isoformat(),
+        "enabled": True,
         "item_count": len(discounts),
         "discounts": discounts,
         "broadcast_message": eod_broadcast_message(discounts),

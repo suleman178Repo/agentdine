@@ -13,14 +13,19 @@ router = APIRouter()
 def get_customers(
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    sort: str = Query("recent", pattern="^(recent|orders|spent)$",
+                      description="recent = last order; orders = most orders; spent = biggest spenders"),
     restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
     base = db.query(Customer).filter(Customer.restaurant_id == restaurant_id)
     total = base.count()
-    customers = base.order_by(
-        Customer.last_order_at.desc().nullslast()
-    ).offset(offset).limit(limit).all()
+    order_by = {
+        "recent": Customer.last_order_at.desc().nullslast(),
+        "orders": Customer.total_orders.desc().nullslast(),
+        "spent": Customer.total_spent.desc().nullslast(),
+    }[sort]
+    customers = base.order_by(order_by).offset(offset).limit(limit).all()
 
     result = []
     needs_commit = False
