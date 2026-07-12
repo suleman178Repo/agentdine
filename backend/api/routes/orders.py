@@ -50,10 +50,11 @@ def create_order(
                 detail=f"Menu item {item.menu_item_id} not found or unavailable"
             )
 
+        # Row-locked so two simultaneous orders can't both take the last unit.
         inventory = db.query(Inventory).filter(
             Inventory.restaurant_id == restaurant_id,
             Inventory.menu_item_id == item.menu_item_id
-        ).first()
+        ).with_for_update().first()
 
         if not inventory or inventory.quantity_available < item.quantity:
             raise HTTPException(

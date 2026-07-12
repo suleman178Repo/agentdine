@@ -1,6 +1,7 @@
 import os
 import json
 import logging
+import time
 from groq import Groq
 from dotenv import load_dotenv
 
@@ -8,6 +9,30 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+PRIMARY_MODEL = "llama-3.3-70b-versatile"
+FALLBACK_MODEL = "llama-3.1-8b-instant"  # separate rate-limit pool on Groq
+
+
+def resilient_chat_completion(messages: list, max_tokens: int = 800, temperature: float = 0.5):
+    """
+    LLM call that survives transient failures: primary model, one retry after a
+    short backoff, then the fallback model (which has its own rate-limit pool).
+    A single 429 must never kill a customer's conversation.
+    """
+    attempts = [(PRIMARY_MODEL, 0.0), (PRIMARY_MODEL, 1.5), (FALLBACK_MODEL, 0.0)]
+    last_exc: Exception | None = None
+    for model, delay in attempts:
+        if delay:
+            time.sleep(delay)
+        try:
+            return client.chat.completions.create(
+                model=model, messages=messages, max_tokens=max_tokens, temperature=temperature
+            )
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("llm_attempt_failed model=%s error=%s", model, str(exc)[:150])
+    raise last_exc
 
 SYSTEM_PROMPT = """{restaurant_identity} You chat with customers on WhatsApp: you take orders, answer questions, and arrange delivery. You sound like a real person, never like a bot.
 
@@ -41,6 +66,7 @@ RULE 3 — ORDERING FLOW (follow in order)
 STEP 1 — TAKE THE ORDER:
    - Help them choose. Answer menu questions concisely.
    - When they pick items, briefly restate the items + total price to make sure you understood.
+   - QUANTITY WORDS (Urdu/Roman Urdu → number): ek=1, do=2, teen=3, chaar/char=4, paanch/panch=5, che/chay=6, saat=7, aath=8, nau=9, das=10. "do zinger" means 2 Zinger Burgers, NOT 1.
    - NEVER offer or accept an item marked **Out of Stock**. If asked, politely suggest an Available alternative.
 
 STEP 2 — UPSELL ONCE (optional, never pushy):
@@ -246,12 +272,7 @@ def chat_with_waiter(message: str, conversation_history: list, menu_items: list,
     messages.append({"role": "user", "content": message})
 
     try:
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=messages,
-            max_tokens=800,
-            temperature=0.5,  # lower = steadier flow-following while staying warm
-        )
+        response = resilient_chat_completion(messages, max_tokens=800, temperature=0.5)
     except Exception as e:
         logger.error(f"Groq API error: {e}")
         error_msg = "Sahi se connect nahi ho pa raha. Dobara try karein."

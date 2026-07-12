@@ -10,7 +10,7 @@ in during preview rather than getting a wrong price silently.
 import json
 import logging
 
-from backend.agents.waiter_agent import client  # shared Groq client
+from backend.agents.waiter_agent import resilient_chat_completion
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +37,8 @@ MENU TEXT:
 
 def extract_menu_items(raw_text: str) -> list[dict]:
     """LLM-extract structured menu items from pasted text. Raises on API failure."""
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": EXTRACTION_PROMPT + raw_text}],
+    response = resilient_chat_completion(
+        [{"role": "user", "content": EXTRACTION_PROMPT + raw_text}],
         max_tokens=4000,
         temperature=0.1,  # extraction, not creativity
     )

@@ -156,7 +156,7 @@ Show a compact widget of the top 3–5 "prepare more" items.
 ```
 - **Chart:** line for `predicted_quantity` with a shaded band between `lower` and `upper` (confidence interval).
 - Add a dropdown of menu items (from `GET /menu`) to pick which item to forecast.
-- **IMPORTANT — handle `status`:** if `status == "insufficient_history"` (a brand-new item with < 14 days of data), `forecast` is `[]`. Show "Not enough history to forecast yet" instead of an empty chart. Only `status == "ok"` has data.
+- **IMPORTANT — handle `status`:** `"ok"` = Prophet forecast; `"ok_fallback"` = simpler weekday-average forecast (render the same, optionally a small "estimate" badge); `"insufficient_history"` (a brand-new item with < 14 days of data) = `forecast` is `[]` → show "Not enough history to forecast yet" instead of an empty chart.
 - Cached 30 min in Redis (fast after first call).
 
 ---
@@ -517,7 +517,7 @@ Event payload:
   "customer_phone": "+92345...", "total_amount": 900.0, "delivery_address": null,
   "items_count": 1, "created_at": "..." }
 ```
-- `type` is `new_order` or `order_updated`. Lines starting with `:` are heartbeats (ignore them — `EventSource` does automatically).
+- `type` is `new_order`, `order_updated`, or **`feedback_alert`** (an unhappy customer: `{type, feedback_id, order_id, customer_phone, rating, sentiment, comment}` — show a red toast "⚠️ Unhappy customer" linking to the feedback page; the owner should call them). Lines starting with `:` are heartbeats (ignore them — `EventSource` does automatically).
 - **Always keep the 15s poll of `GET /orders?status=confirmed` as a fallback** so nothing is missed if the stream blips. SSE = instant; polling = guaranteed.
 
 ### Owner WhatsApp alert (optional, for "dashboard is closed")

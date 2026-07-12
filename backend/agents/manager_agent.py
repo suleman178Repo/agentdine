@@ -18,7 +18,7 @@ import pandas as pd
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.db.models import MenuItem, Inventory, Order, OrderItem, Feedback
+from backend.db.models import MenuItem, Inventory, Order, OrderItem, Feedback, Restaurant
 
 logger = logging.getLogger(__name__)
 
@@ -183,10 +183,19 @@ def frequently_bought_together(db: Session, restaurant_id: int, menu_item_id: in
 
 
 def peak_hours(db: Session, restaurant_id: int, days: int = 30) -> list:
-    """Order volume by hour of day - drives staffing insight."""
+    """
+    Order volume by hour of day - drives staffing insight. Hours are in the
+    RESTAURANT'S local timezone (timestamps are stored UTC; a Karachi owner's
+    1pm lunch rush must show as 13:00, not 08:00).
+    """
+    restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    tz = (restaurant.timezone if restaurant and restaurant.timezone else "Asia/Karachi")
+
     since = datetime.utcnow() - timedelta(days=days)
+    # created_at is a naive UTC timestamp: tag it UTC, then shift to local.
+    local_ts = func.timezone(tz, func.timezone("UTC", Order.created_at))
     rows = db.query(
-        func.extract("hour", Order.created_at).label("hour"),
+        func.extract("hour", local_ts).label("hour"),
         func.count(Order.id),
     ).filter(
         Order.restaurant_id == restaurant_id, Order.created_at >= since
@@ -228,15 +237,28 @@ DISCOUNT_TIERS = [
 
 
 def _avg_daily_sales(db: Session, restaurant_id: int, menu_item_id: int, days: int = 30) -> float:
+    """
+    Sales velocity over the window — but divided by the item's ACTUAL selling
+    lifetime when shorter. A new item that sold 15 units in its 5 days on the
+    menu moves at 3/day, not 0.5/day; otherwise fresh items look overstocked
+    and get discounted for no reason.
+    """
     since = datetime.utcnow() - timedelta(days=days)
-    total = db.query(func.coalesce(func.sum(OrderItem.quantity), 0)).join(
-        Order, OrderItem.order_id == Order.id
-    ).filter(
+    total, first_sale = db.query(
+        func.coalesce(func.sum(OrderItem.quantity), 0),
+        func.min(Order.created_at),
+    ).join(Order, OrderItem.order_id == Order.id).filter(
         Order.restaurant_id == restaurant_id,
         OrderItem.menu_item_id == menu_item_id,
         Order.created_at >= since,
-    ).scalar()
-    return float(total or 0) / days
+    ).first()
+
+    if not total:
+        return 0.0
+    effective_days = days
+    if first_sale:
+        effective_days = min(days, max(1, (datetime.utcnow() - first_sale).days + 1))
+    return float(total) / effective_days
 
 
 def eod_discount_plan(db: Session, restaurant_id: int, days: int = 30) -> dict:
@@ -385,10 +407,32 @@ def _daily_quantity_frame(db: Session, restaurant_id: int, menu_item_id: int) ->
     return df
 
 
+def _weekday_average_forecast(df: "pd.DataFrame", horizon_days: int) -> list:
+    """
+    Cheap, dependable fallback forecaster: average sales per weekday over the
+    history. Used when Prophet fails so the prep brief NEVER 500s.
+    """
+    frame = df.copy()
+    frame["weekday"] = frame["ds"].dt.weekday
+    weekday_means = frame.groupby("weekday")["y"].mean()
+    overall = float(frame["y"].mean() or 0)
+
+    out = []
+    start = frame["ds"].max()
+    for i in range(1, horizon_days + 1):
+        day = start + pd.Timedelta(days=i)
+        mean = float(weekday_means.get(day.weekday(), overall))
+        out.append({
+            "date": day.date().isoformat(),
+            "predicted_quantity": max(0, round(mean)),
+            "lower": max(0, round(mean * 0.5)),
+            "upper": max(0, round(mean * 1.5)),
+        })
+    return out
+
+
 def forecast_item_demand(db: Session, restaurant_id: int, menu_item_id: int, horizon_days: int = 7) -> dict:
     """Forecast daily demand for one item over the next `horizon_days`."""
-    from prophet import Prophet  # imported lazily; heavy import
-
     menu_item = db.query(MenuItem).filter(
         MenuItem.restaurant_id == restaurant_id, MenuItem.id == menu_item_id
     ).first()
@@ -404,30 +448,42 @@ def forecast_item_demand(db: Session, restaurant_id: int, menu_item_id: int, hor
             "forecast": [],
         }
 
-    model = Prophet(
-        weekly_seasonality=True,
-        daily_seasonality=False,
-        yearly_seasonality=False,
-        seasonality_mode="additive",
-    )
-    with _suppress_stan_output():
-        model.fit(df)
-        future = model.make_future_dataframe(periods=horizon_days)
-        forecast = model.predict(future)
+    # Prophet first; if it fails for ANY reason (env, solver, weird data) fall
+    # back to a weekday-average model rather than erroring the whole brief.
+    try:
+        from prophet import Prophet  # imported lazily; heavy import
 
-    tail = forecast.tail(horizon_days)
-    out = []
-    for _, row in tail.iterrows():
-        out.append({
-            "date": row["ds"].date().isoformat(),
-            "predicted_quantity": max(0, round(float(row["yhat"]))),
-            "lower": max(0, round(float(row["yhat_lower"]))),
-            "upper": max(0, round(float(row["yhat_upper"]))),
-        })
+        model = Prophet(
+            weekly_seasonality=True,
+            daily_seasonality=False,
+            yearly_seasonality=False,
+            seasonality_mode="additive",
+        )
+        with _suppress_stan_output():
+            model.fit(df)
+            future = model.make_future_dataframe(periods=horizon_days)
+            forecast = model.predict(future)
+
+        tail = forecast.tail(horizon_days)
+        out = []
+        for _, row in tail.iterrows():
+            out.append({
+                "date": row["ds"].date().isoformat(),
+                "predicted_quantity": max(0, round(float(row["yhat"]))),
+                "lower": max(0, round(float(row["yhat_lower"]))),
+                "upper": max(0, round(float(row["yhat_upper"]))),
+            })
+        status = "ok"
+    except Exception as exc:
+        logger.warning("prophet_failed item=%s error=%s — using weekday-average fallback",
+                       menu_item_id, str(exc)[:150])
+        out = _weekday_average_forecast(df, horizon_days)
+        status = "ok_fallback"
+
     return {
         "menu_item_id": menu_item_id,
         "name": name,
-        "status": "ok",
+        "status": status,
         "history_days": len(df),
         "forecast": out,
     }
@@ -448,7 +504,8 @@ def daily_prep_brief(db: Session, restaurant_id: int, horizon_days: int = 1) -> 
             Inventory.restaurant_id == restaurant_id, Inventory.menu_item_id == mi.id
         ).first()
         on_hand = inv.quantity_available if inv else 0
-        predicted = sum(d["predicted_quantity"] for d in fc["forecast"]) if fc["status"] == "ok" else None
+        predicted = (sum(d["predicted_quantity"] for d in fc["forecast"])
+                     if fc["status"] in ("ok", "ok_fallback") else None)
 
         if predicted is None:
             recommendation = "not_enough_data"

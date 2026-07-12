@@ -33,13 +33,17 @@ def _feedback_pending_key(restaurant_id: int, phone: str) -> str:
 def _looks_like_order(message: str, menu: List[dict]) -> bool:
     """
     True if the message references a menu item - meaning it's a new order, not a
-    rating. Guards against a bare digit like "1 zinger burger" being mistaken for
-    a 1-star review while a feedback request is pending.
+    rating. Guards against a bare digit like "1 zinger burger" (or "1 7up" -
+    short names count too) being mistaken for a 1-star review while a feedback
+    request is pending.
     """
     lower = message.lower()
     for item in menu:
-        for token in item["name"].lower().split():
-            if len(token) >= 4 and token in lower:
+        name = item["name"].lower()
+        if name in lower:  # full item name, any length ("7up", "coke")
+            return True
+        for token in name.split():
+            if len(token) >= 3 and token in lower:
                 return True
     return False
 
@@ -108,6 +112,15 @@ def feedback_node(state: AgentState) -> AgentState:
         raise
 
     redis_client.delete(_feedback_pending_key(restaurant_id, phone))
+
+    # Bad experience -> alert the owner immediately (dashboard + WhatsApp).
+    if (parsed["rating"] is not None and parsed["rating"] <= 2) or parsed["sentiment"] == "negative":
+        try:
+            from backend.core.notifications import announce_negative_feedback
+            announce_negative_feedback(db, restaurant_id, fb)
+        except Exception as exc:
+            logger.warning("negative_feedback_notify_failed phone=%s error=%s", phone, str(exc))
+
     reply = build_thank_you(message, parsed)
 
     history = state["history"] + [
@@ -193,10 +206,16 @@ def persistence_node(state: AgentState) -> AgentState:
         return {**state, "reply": reply,
                 "order_saved": {"order_id": None, "total_amount": total, "sandbox": True}}
 
-    # IDEMPOTENCY CHECK
+    # IDEMPOTENCY CHECK. If Redis is down we proceed WITHOUT the lock — a rare
+    # duplicate order beats refusing every order during a Redis outage.
     order_hash = hashlib.md5(json.dumps(state["order_confirmed"], sort_keys=True).encode()).hexdigest()
     lock_key = f"agentdine:{state['restaurant_id']}:lock:order:{phone}:{order_hash}"
-    if not redis_client.set(lock_key, "processing", ex=120, nx=True):
+    try:
+        acquired = redis_client.set(lock_key, "processing", ex=120, nx=True)
+    except Exception as exc:
+        logger.warning("order_lock_redis_unavailable phone=%s error=%s", phone, str(exc))
+        acquired = True
+    if not acquired:
         return state
 
     restaurant_id = state["restaurant_id"]
@@ -265,11 +284,17 @@ def persistence_node(state: AgentState) -> AgentState:
                 customization=item["customization"],
                 price=item["price"]
             ))
+            # Row-lock the inventory so two simultaneous orders can't both take
+            # the last unit; floor at 0 (a rare oversell is logged, not negative).
             inv = db.query(Inventory).filter(
                 Inventory.restaurant_id == restaurant_id,
                 Inventory.menu_item_id == item["menu_item_id"]
-            ).first()
-            if inv: inv.quantity_available -= item["quantity"]
+            ).with_for_update().first()
+            if inv:
+                if inv.quantity_available < item["quantity"]:
+                    logger.warning("oversell_detected restaurant_id=%s item=%s available=%s ordered=%s",
+                                   restaurant_id, item["name"], inv.quantity_available, item["quantity"])
+                inv.quantity_available = max(0, inv.quantity_available - item["quantity"])
 
         customer.total_spent = round(float(customer.total_spent or 0) + charge_amount, 2)
         customer.last_order_at = now
@@ -300,7 +325,10 @@ def persistence_node(state: AgentState) -> AgentState:
         return {**state, "order_saved": order_saved, "reply": reply}
     except Exception as exc:
         db.rollback()
-        redis_client.delete(lock_key)
+        try:
+            redis_client.delete(lock_key)
+        except Exception:
+            pass  # Redis down; lock (if any) expires on its own TTL
         logger.exception("persistence_node_failed phone=%s error=%s", phone, str(exc))
         raise
 

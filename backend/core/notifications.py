@@ -77,3 +77,41 @@ def announce_new_order(db, restaurant_id: int, order: Order) -> None:
 def announce_order_update(restaurant_id: int, order: Order) -> None:
     """Push a live status change to the dashboard (no WhatsApp for updates)."""
     publish_order_event(restaurant_id, _order_event(order, "order_updated"))
+
+
+def announce_negative_feedback(db, restaurant_id: int, feedback) -> None:
+    """
+    An unhappy customer (rating <= 2 / negative sentiment) is an emergency for a
+    small restaurant — surface it like a new order: dashboard event + WhatsApp
+    to the owner, so they can call the customer and fix it while it matters.
+    """
+    event = {
+        "type": "feedback_alert",
+        "feedback_id": feedback.id,
+        "order_id": feedback.order_id,
+        "customer_phone": feedback.customer_phone,
+        "rating": feedback.rating,
+        "sentiment": feedback.sentiment,
+        "comment": feedback.comment,
+    }
+    publish_order_event(restaurant_id, event)
+
+    restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    if not restaurant or not restaurant.notification_phone or not restaurant.phone_number_id:
+        return
+    from backend.api.routes.webhook import send_whatsapp_reply  # lazy: avoid import cycle
+
+    msg = (
+        f"⚠️ *Unhappy customer!*\n"
+        f"Rating: {feedback.rating or '-'} / 5\n"
+        f"📞 {feedback.customer_phone}\n"
+        f"💬 \"{(feedback.comment or '')[:150]}\"\n"
+        f"Call them now — a quick apology can save this customer."
+    )
+    try:
+        send_whatsapp_reply(
+            restaurant.notification_phone, msg,
+            phone_number_id=restaurant.phone_number_id, token=restaurant.whatsapp_token,
+        )
+    except Exception as exc:
+        logger.warning("negative_feedback_alert_failed rid=%s error=%s", restaurant_id, str(exc))
