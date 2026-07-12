@@ -69,6 +69,7 @@ def detect_script(text: str) -> str:
         "acha", "accha", "theek", "thik", "shukria", "shukriya", "nahi", "han", "haan",
         "hai", "bohat", "bahut", "maza", "pakka", "karo", "kardo", "dedo", "chahiye",
         "chaiye", "ji", "bhai", "khana", "mehrbani", "zabardast", "aur", "mein", "kya",
+        "ek", "bhejo", "bhej", "dena", "wala", "kaisa", "kitna", "karahi", "roti",
     }
     words = set(re.findall(r"[a-z]+", text.lower()))
     if words & roman_urdu_markers:
