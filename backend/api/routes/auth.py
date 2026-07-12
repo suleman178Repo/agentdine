@@ -2,10 +2,12 @@
 import re
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import redis
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
+from backend.core.config import settings
 from backend.db.database import get_db
 from backend.db.models import Restaurant, User
 from backend.core.security import hash_password, verify_password, create_access_token
@@ -13,6 +15,29 @@ from backend.core.deps import get_current_user
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 logger = logging.getLogger(__name__)
+
+_redis = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+
+def _rate_limit(key: str, max_attempts: int, window_seconds: int) -> None:
+    """
+    Redis sliding counter; raises 429 past the limit. Fails OPEN if Redis is
+    down (an outage should not lock every owner out of their dashboard).
+    """
+    full_key = f"agentdine:ratelimit:{key}"
+    try:
+        count = _redis.incr(full_key)
+        if count == 1:
+            _redis.expire(full_key, window_seconds)
+        if count > max_attempts:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Please try again later.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("rate_limit_unavailable key=%s error=%s", key, str(exc))
 
 
 class SignupRequest(BaseModel):
@@ -51,7 +76,9 @@ def _unique_slug(db: Session, name: str) -> str:
 
 
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def signup(data: SignupRequest, db: Session = Depends(get_db)):
+def signup(data: SignupRequest, request: Request, db: Session = Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
+    _rate_limit(f"signup:{client_ip}", max_attempts=10, window_seconds=3600)
     email = data.email.lower()
     if db.query(User).filter(User.email == email).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
@@ -85,8 +112,13 @@ def signup(data: SignupRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
     email = data.email.lower()
+    # Two scopes: per-account (stops a targeted brute force) and per-IP
+    # (stops one machine spraying many accounts).
+    _rate_limit(f"login:email:{email}", max_attempts=10, window_seconds=900)
+    _rate_limit(f"login:ip:{client_ip}", max_attempts=30, window_seconds=900)
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
@@ -97,6 +129,25 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
         access_token=token, restaurant_id=user.restaurant_id,
         restaurant_name=restaurant.name if restaurant else "", email=user.email, role=user.role,
     )
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+@router.post("/change-password")
+def change_password(
+    data: ChangePasswordRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+    user.password_hash = hash_password(data.new_password)
+    db.commit()
+    logger.info("password_changed user_id=%s", user.id)
+    return {"status": "password_changed"}
 
 
 @router.get("/me")

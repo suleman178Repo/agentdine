@@ -52,6 +52,7 @@ def eod_broadcast(
         db.query(Customer)
         .filter(
             Customer.restaurant_id == restaurant_id,
+            Customer.is_blacklisted == False,  # noqa: E712 — never market to blocked customers
             Customer.last_order_at.isnot(None),
             Customer.last_order_at >= since,
         )

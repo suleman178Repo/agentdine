@@ -1,34 +1,26 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from backend.db.database import get_db
 from backend.core.deps import get_current_restaurant_id
+from backend.core.customer_tags import determine_customer_tag
 from backend.db.models import Customer, Order
 
 router = APIRouter()
-VIP_ORDER_COUNT_THRESHOLD = 10
-VIP_TOTAL_SPENT_THRESHOLD = 20000
-INACTIVE_DAYS_THRESHOLD = 60
-
-
-def determine_customer_tag(total_orders: int, total_spent: float, last_order_at):
-    if total_orders >= VIP_ORDER_COUNT_THRESHOLD or total_spent >= VIP_TOTAL_SPENT_THRESHOLD:
-        return "vip"
-    if total_orders <= 1:
-        return "new"
-    if last_order_at and last_order_at < datetime.utcnow() - timedelta(days=INACTIVE_DAYS_THRESHOLD):
-        return "inactive"
-    return "active"
 
 
 @router.get("/customers")
 def get_customers(
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
-    customers = db.query(Customer).filter(
-        Customer.restaurant_id == restaurant_id
-    ).order_by(Customer.last_order_at.desc().nullslast()).all()
+    base = db.query(Customer).filter(Customer.restaurant_id == restaurant_id)
+    total = base.count()
+    customers = base.order_by(
+        Customer.last_order_at.desc().nullslast()
+    ).offset(offset).limit(limit).all()
 
     result = []
     needs_commit = False
@@ -64,7 +56,7 @@ def get_customers(
     if needs_commit:
         db.commit()
 
-    return {"customers": result, "total": len(result)}
+    return {"customers": result, "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/customers/{customer_id}")

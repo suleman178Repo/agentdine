@@ -31,6 +31,10 @@ AgentDine is multi-tenant: each restaurant only ever sees its own data. Every da
 
 **Current account** — `GET /auth/me` (send the token) → `{ user, restaurant }`.
 
+**Change password** — `POST /auth/change-password` with `{ "current_password", "new_password" }` (auth required; wrong current → `401`). Add it to a Settings page.
+
+**Rate limits:** login/signup are rate-limited (10 tries per account / 15 min) → `429` with a "try again later" message — handle it in the login form.
+
 **Using the token:** store `access_token` client-side (e.g. httpOnly cookie or memory) and send it on **every** API call:
 ```
 Authorization: Bearer <access_token>
@@ -303,6 +307,7 @@ Show a compact widget of the top 3–5 "prepare more" items.
 ], "total": 1252 }
 ```
 - Reverse-chronological feed (newest first). Columns: id, phone, status, total (Rs), `order_source` (chip: `whatsapp` / `dashboard`), `delivery_address` (nullable), items count, time.
+- **Pagination:** `?limit=` (default 100, max 500) and `?offset=`; response includes `total`, `limit`, `offset`. `/customers` paginates the same way (default 200).
 - **Refresh:** poll every ~15–30s (SWR `refreshInterval`) so new WhatsApp orders appear. There's no websocket; polling is fine.
 - **Upselling / pairings (optional widget):** `GET /analytics/pairings/{menu_item_id}?limit=3` returns "frequently bought together" for a menu item — nice for a product-detail popover.
   ```json

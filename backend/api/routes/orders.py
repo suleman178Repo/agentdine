@@ -133,21 +133,11 @@ def create_order(
         if not customer.first_order_at:
             customer.first_order_at = now
 
-        # Recompute tag
-        def _compute_tag(c):
-            if (c.total_orders or 0) == 1:
-                return "new"
-            if (c.total_orders or 0) >= 10:
-                return "vip"
-            try:
-                delta_days = (datetime.utcnow() - c.last_order_at).days if c.last_order_at else None
-                if delta_days is not None and delta_days > 90:
-                    return "inactive"
-            except Exception:
-                pass
-            return "active"
-
-        customer.tag = _compute_tag(customer)
+        # Recompute tag (canonical logic shared with the agent + customers API)
+        from backend.core.customer_tags import determine_customer_tag
+        customer.tag = determine_customer_tag(
+            customer.total_orders or 0, float(customer.total_spent or 0), customer.last_order_at
+        )
 
         db.commit()
         db.refresh(new_order)
@@ -184,13 +174,16 @@ def create_order(
 @router.get("/orders")
 def get_orders(
     status: str | None = Query(None, description="Filter by status (e.g. confirmed, preparing, delivered)"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     restaurant_id: int = Depends(get_current_restaurant_id),
     db: Session = Depends(get_db),
 ):
     q = db.query(Order).filter(Order.restaurant_id == restaurant_id)
     if status:
         q = q.filter(Order.status == status)
-    orders = q.order_by(Order.created_at.desc()).all()
+    total = q.count()
+    orders = q.order_by(Order.created_at.desc()).offset(offset).limit(limit).all()
 
     result = []
     for order in orders:
@@ -207,7 +200,7 @@ def get_orders(
             "items_count": len(order.order_items)
         })
 
-    return {"orders": result, "total": len(result)}
+    return {"orders": result, "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/orders/stream")

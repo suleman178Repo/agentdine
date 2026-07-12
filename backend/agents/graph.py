@@ -11,15 +11,13 @@ import hashlib
 from backend.agents.waiter_agent import chat_with_waiter
 from backend.agents.kitchen_agent import validate_order
 from backend.agents.feedback_agent import parse_feedback, save_feedback, build_thank_you, survey_invite
+from backend.core.customer_tags import determine_customer_tag
 from backend.db.models import MenuItem, Inventory, Order, OrderItem, Customer
 from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 # Constants
-VIP_ORDER_COUNT_THRESHOLD = 10
-VIP_TOTAL_SPENT_THRESHOLD = 20000
-INACTIVE_DAYS_THRESHOLD = 60
 APPEND_WINDOW_MINUTES = 6
 FEEDBACK_PENDING_TTL_SECONDS = 86400  # 24h window to leave a rating
 
@@ -60,15 +58,6 @@ class AgentState(TypedDict):
     feedback_saved: Optional[dict]
     sandbox: Optional[bool]  # owner test-drive: run agents but never save an order
     db: Session
-
-def determine_customer_tag(total_orders: int, total_spent: float, last_order_at: datetime | None) -> str:
-    if total_orders >= VIP_ORDER_COUNT_THRESHOLD or total_spent >= VIP_TOTAL_SPENT_THRESHOLD:
-        return "vip"
-    if total_orders <= 1:
-        return "new"
-    if last_order_at and last_order_at < datetime.utcnow() - timedelta(days=INACTIVE_DAYS_THRESHOLD):
-        return "inactive"
-    return "active"
 
 def _blacklist_reply(message: str) -> str:
     """Polite refusal for a blacklisted customer, matched to their language."""
@@ -239,9 +228,12 @@ def persistence_node(state: AgentState) -> AgentState:
         if delivery_address:
             customer.address = delivery_address  # remember for next time
 
+        # Only append to an order the kitchen hasn't started yet. Once it's
+        # preparing/delivered/cancelled, new items are a NEW order.
         recent_order = db.query(Order).filter(
             Order.restaurant_id == restaurant_id,
             Order.customer_id == customer.id,
+            Order.status == "confirmed",
             Order.created_at >= now - timedelta(minutes=APPEND_WINDOW_MINUTES)
         ).order_by(desc(Order.created_at)).first()
 

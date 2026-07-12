@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime
 
@@ -26,14 +26,14 @@ class MenuResponse(BaseModel):
 # Order Schemas
 class OrderItemCreate(BaseModel):
     menu_item_id: int
-    quantity: int
+    quantity: int = Field(ge=1, le=50)  # sane bounds; negative qty must never inflate stock
     customization: Optional[str] = None
 
 
 class OrderCreate(BaseModel):
-    customer_phone: str
+    customer_phone: str = Field(min_length=7, max_length=20)
     order_source: Optional[str] = "dashboard"
-    items: List[OrderItemCreate]
+    items: List[OrderItemCreate] = Field(min_length=1)
 
 
 class OrderItemResponse(BaseModel):

@@ -193,21 +193,30 @@ def extract_meta_messages(payload: dict) -> list[dict]:
             # The business number that RECEIVED this message identifies the tenant.
             phone_number_id = value.get("metadata", {}).get("phone_number_id")
             for message in value.get("messages", []):
-                if message.get("type") != "text":
-                    continue
-                text_body = message.get("text", {}).get("body")
                 from_number = message.get("from")
-                message_id = message.get("id")
-                if text_body and from_number:
-                    extracted.append(
-                        {
-                            "message_id": message_id,
-                            "phone_number_id": phone_number_id,
-                            "customer_phone": f"+{from_number}" if not from_number.startswith("+") else from_number,
-                            "message_text": text_body,
-                        }
-                    )
+                if not from_number:
+                    continue
+                msg_type = message.get("type")
+                text_body = message.get("text", {}).get("body") if msg_type == "text" else None
+                if msg_type == "text" and not text_body:
+                    continue
+                extracted.append(
+                    {
+                        "message_id": message.get("id"),
+                        "phone_number_id": phone_number_id,
+                        "customer_phone": f"+{from_number}" if not from_number.startswith("+") else from_number,
+                        "message_text": text_body,   # None for voice/image/etc.
+                        "message_type": msg_type,
+                    }
+                )
     return extracted
+
+
+UNSUPPORTED_TYPE_REPLY = (
+    "Maaf kijiye, main sirf text messages samajh sakta hoon. 🙏 "
+    "Baraye meherbani apna order likh kar bhejein.\n"
+    "(Sorry, I can only understand text messages — please type your order.)"
+)
 
 
 def resolve_restaurant(db: Session, phone_number_id: str | None):
@@ -319,12 +328,29 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
             continue
 
         logger.info(
-            "webhook_received request_id=%s event_id=%s restaurant_id=%s phone=%s",
+            "webhook_received request_id=%s event_id=%s restaurant_id=%s phone=%s type=%s",
             request_id,
             event_id,
             restaurant.id,
             message["customer_phone"],
+            message.get("message_type"),
         )
+
+        # Voice notes / images / etc: politely ask for text instead of silence.
+        if message["message_text"] is None:
+            try:
+                send_whatsapp_reply(
+                    message["customer_phone"], UNSUPPORTED_TYPE_REPLY,
+                    phone_number_id=restaurant.phone_number_id,
+                    token=restaurant.whatsapp_token,
+                )
+            except Exception as exc:
+                logger.warning("unsupported_type_reply_failed event_id=%s error=%s", event_id, str(exc))
+            processed_count += 1
+            continue
+
+        # Phase 1: run the agents. Failure here means the message was NOT
+        # handled -> release the dedupe lock so Meta's retry gets another shot.
         try:
             chat_result = process_chat_message(
                 ChatMessage(
@@ -334,28 +360,35 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
                 ),
                 db,
             )
-            send_whatsapp_reply(
-                message["customer_phone"], chat_result["reply"],
-                phone_number_id=restaurant.phone_number_id,
-                token=restaurant.whatsapp_token,
-            )
-            processed_count += 1
-            logger.info(
-                "webhook_processed request_id=%s event_id=%s phone=%s",
-                request_id,
-                event_id,
-                message["customer_phone"],
-            )
         except Exception as exc:
             failed_count += 1
             release_event_lock(event_id)
             logger.exception(
                 "webhook_processing_failed request_id=%s event_id=%s phone=%s error=%s",
-                request_id,
-                event_id,
-                message["customer_phone"],
-                str(exc),
+                request_id, event_id, message["customer_phone"], str(exc),
             )
+            continue
+
+        # Phase 2: send the reply. The message WAS processed (an order may be
+        # saved) - do NOT release the lock on a send failure, or Meta's retry
+        # would re-run the agents against an already-saved order.
+        try:
+            send_whatsapp_reply(
+                message["customer_phone"], chat_result["reply"],
+                phone_number_id=restaurant.phone_number_id,
+                token=restaurant.whatsapp_token,
+            )
+        except Exception as exc:
+            logger.error(
+                "webhook_reply_send_failed request_id=%s event_id=%s phone=%s error=%s",
+                request_id, event_id, message["customer_phone"], str(exc),
+            )
+
+        processed_count += 1
+        logger.info(
+            "webhook_processed request_id=%s event_id=%s phone=%s",
+            request_id, event_id, message["customer_phone"],
+        )
 
     return {
         "status": "ok",
@@ -367,6 +400,14 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
 
 @router.post("/chat")
 def chat(data: ChatMessage, db: Session = Depends(get_db)):
+    """
+    Dev/demo chat simulator. DISABLED in production: it is unauthenticated and
+    accepts an arbitrary restaurant_id, which would let anyone place fake
+    orders and burn LLM quota. Real traffic comes through the signature-
+    verified /webhook; owners test via the authenticated /chat/test.
+    """
+    if settings.APP_ENV == "production":
+        raise HTTPException(status_code=404, detail="Not found")
     return process_chat_message(data, db)
 
 
