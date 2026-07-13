@@ -19,6 +19,15 @@ logger = logging.getLogger(__name__)
 _redis = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
 
+def _client_ip(request: Request) -> str:
+    """Real client IP. Behind Caddy/proxies the socket is the proxy, so trust
+    the first X-Forwarded-For hop when present."""
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def _rate_limit(key: str, max_attempts: int, window_seconds: int) -> None:
     """
     Redis sliding counter; raises 429 past the limit. Fails OPEN if Redis is
@@ -77,7 +86,7 @@ def _unique_slug(db: Session, name: str) -> str:
 
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def signup(data: SignupRequest, request: Request, db: Session = Depends(get_db)):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     _rate_limit(f"signup:{client_ip}", max_attempts=10, window_seconds=3600)
     email = data.email.lower()
     if db.query(User).filter(User.email == email).first():
@@ -113,7 +122,7 @@ def signup(data: SignupRequest, request: Request, db: Session = Depends(get_db))
 
 @router.post("/login", response_model=TokenResponse)
 def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     email = data.email.lower()
     # Two scopes: per-account (stops a targeted brute force) and per-IP
     # (stops one machine spraying many accounts).

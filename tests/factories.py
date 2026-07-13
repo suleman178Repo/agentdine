@@ -24,9 +24,12 @@ def ensure_restaurant(session, rid: int = RID, slug: str | None = None) -> int:
 
 def signup(client, email: str = "owner@test.com", name: str = "Test Diner", password: str = "secret123"):
     """Sign up a new tenant via the API; return (auth_headers, restaurant_id)."""
+    # Distinct forwarded IP per email so the signup rate-limiter (per-IP) does
+    # not throttle bulk test provisioning; mirrors real users on different IPs.
+    fake_ip = f"10.{abs(hash(email)) % 255}.{abs(hash(email) >> 8) % 255}.{abs(hash(email) >> 16) % 255}"
     res = client.post("/auth/signup", json={
         "email": email, "password": password, "restaurant_name": name,
-    })
+    }, headers={"X-Forwarded-For": fake_ip})
     assert res.status_code == 201, res.text
     body = res.json()
     return {"Authorization": f"Bearer {body['access_token']}"}, body["restaurant_id"]
