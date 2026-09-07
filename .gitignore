@@ -31,3 +31,21 @@ test_agentdine.db
 # OS
 .DS_Store
 Thumbs.db
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+.turbo/
+.vercel/
+coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+dashboard/.env
+dashboard/.env.local
+dashboard/.env.*.local
+admin/.env
+admin/.env.local
+admin/.env.*.local

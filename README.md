@@ -120,6 +120,10 @@ uvicorn backend.main:app --reload   # http://localhost:8000
 ```
 
 Interactive API docs (Swagger): **http://localhost:8000/docs**
+## Frontend
+The Next.js owner/admin UI is in `dashboard/`.
+`cd dashboard && npm install && npm run dev`
+API default: `http://localhost:8000`.
 
 ---
 
